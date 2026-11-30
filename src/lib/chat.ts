@@ -29,3 +29,15 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
 }
+
+/** 할 일 보드에서 쓰는 카테고리. 서버(검증)와 클라이언트(UI)가 함께 쓴다. */
+export const TASK_CATEGORIES = [
+  "웨딩",
+  "반려견",
+  "일정",
+  "재테크",
+  "운동",
+  "업무·공부",
+] as const;
+
+export type TaskCategory = (typeof TASK_CATEGORIES)[number];

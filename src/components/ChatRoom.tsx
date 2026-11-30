@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import BoardView from "@/components/BoardView";
 import Linkified from "@/components/Linkified";
 import { DEV_TAG, TAGS, type AgentId, type ChatMessage } from "@/lib/chat";
 
@@ -16,6 +17,13 @@ const AGENT_LABELS: Record<AgentId, string> = {
   hodu: "🌰 호두",
   uyu: "🥛 우유",
 };
+
+type Tab = "chat" | "board";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "chat", label: "💬 회의실" },
+  { id: "board", label: "✅ 보드" },
+];
 
 interface Entry extends ChatMessage {
   id: number;
@@ -48,6 +56,7 @@ export default function ChatRoom({
 }: {
   onUnauthorized: () => void;
 }) {
+  const [tab, setTab] = useState<Tab>("chat");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
@@ -100,9 +109,10 @@ export default function ChatRoom({
     };
   }, [onUnauthorized]);
 
+  // 숨겨진(display: none) 상태에서는 스크롤 위치가 초기화되므로, 회의실로 돌아올 때도 맨 아래로 맞춘다.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [entries, pending]);
+    if (tab === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [entries, pending, tab]);
 
   async function resetConversation() {
     if (pending || resetting || !loaded) return;
@@ -210,24 +220,62 @@ export default function ChatRoom({
     send();
   }
 
+  // 회의실 UI는 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
+  const chatHidden = tab !== "chat" ? "hidden" : "";
+
   return (
     <div className="mx-auto flex h-dvh max-w-2xl flex-col">
       <header className="shrink-0 border-b border-border pt-[env(safe-area-inset-top)]">
         <div className="relative px-4 py-3 text-center">
           <h1 className="text-base font-bold">🥟 만두 오피스 v1</h1>
-          <p className="text-xs text-muted">통합 회의실</p>
-          <button
-            type="button"
-            onClick={resetConversation}
-            disabled={pending || resetting || !loaded}
-            className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-muted active:opacity-60 disabled:opacity-40"
-          >
-            초기화
-          </button>
+          <p className="text-xs text-muted">
+            {tab === "chat" ? "통합 회의실" : "통합 할 일 보드"}
+          </p>
+          {tab === "chat" && (
+            <button
+              type="button"
+              onClick={resetConversation}
+              disabled={pending || resetting || !loaded}
+              className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-muted active:opacity-60 disabled:opacity-40"
+            >
+              초기화
+            </button>
+          )}
         </div>
       </header>
 
-      <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
+      <nav className="shrink-0 border-b border-border px-4 py-2" aria-label="화면 전환">
+        <div
+          role="tablist"
+          className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-background p-1"
+        >
+          {TABS.map(({ id, label }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(id)}
+                className={`h-10 rounded-lg text-sm active:opacity-60 ${
+                  active
+                    ? "bg-accent font-semibold text-white"
+                    : "text-muted"
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {tab === "board" && <BoardView onUnauthorized={onUnauthorized} />}
+
+      <main
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 ${chatHidden}`}
+      >
         {!loaded && (
           <p className="mt-16 text-center text-sm text-muted">
             대화 내역을 불러오는 중…
@@ -279,7 +327,9 @@ export default function ChatRoom({
         <div ref={bottomRef} />
       </main>
 
-      <footer className="shrink-0 border-t border-border px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <footer
+        className={`shrink-0 border-t border-border px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] ${chatHidden}`}
+      >
         {/* 태그가 많아도 줄바꿈 없이 가로로 스크롤한다. */}
         <div className="-mx-3 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {TAGS.map((tag) => (
