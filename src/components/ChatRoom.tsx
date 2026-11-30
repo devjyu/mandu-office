@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Linkified from "@/components/Linkified";
 import { DEV_TAG, TAGS, type AgentId, type ChatMessage } from "@/lib/chat";
 
+const STORAGE_KEY = "mandu_office_messages";
+
 const AGENT_LABELS: Record<AgentId, string> = {
   dev: "🧑‍💻 데브",
   mandu: "🥟 만두",
@@ -17,6 +19,50 @@ interface Entry extends ChatMessage {
   failed?: boolean;
 }
 
+/** localStorage에서 대화를 읽는다. 형식이 맞지 않는 항목은 버린다. */
+function loadEntries(): Entry[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+
+    const result: Entry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const { id, role, content, agent, failed } = item as Record<
+        string,
+        unknown
+      >;
+      if (typeof id !== "number" || !Number.isFinite(id)) continue;
+      if (role !== "user" && role !== "assistant") continue;
+      if (typeof content !== "string") continue;
+
+      const entry: Entry = { id, role, content };
+      if (typeof agent === "string" && agent in AGENT_LABELS) {
+        entry.agent = agent as AgentId;
+      }
+      if (failed === true) entry.failed = true;
+      result.push(entry);
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function saveEntries(entries: Entry[]) {
+  try {
+    if (entries.length === 0) {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+    }
+  } catch {
+    // 용량 초과나 저장소 차단 상황에서는 저장만 포기한다.
+  }
+}
+
 export default function ChatRoom({
   onUnauthorized,
 }: {
@@ -25,13 +71,42 @@ export default function ChatRoom({
   const [entries, setEntries] = useState<Entry[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
+  // 저장된 대화를 불러오기 전에는 저장하지 않는다(빈 배열이 기존 기록을 덮어쓰는 것 방지).
+  const [hydrated, setHydrated] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
 
+  // 마운트 후에만 localStorage를 읽어 hydration 불일치를 피한다.
+  useEffect(() => {
+    const saved = loadEntries();
+    if (saved.length > 0) {
+      nextId.current = Math.max(...saved.map((e) => e.id)) + 1;
+      setEntries(saved);
+    }
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveEntries(entries);
+  }, [entries, hydrated]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [entries, pending]);
+
+  function resetConversation() {
+    if (pending) return;
+    if (!window.confirm("대화 내역을 모두 지울까요?")) return;
+    setEntries([]);
+    nextId.current = 0;
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // 저장소 접근 실패는 무시한다.
+    }
+  }
 
   function insertTag(tag: string) {
     setInput((current) => {
@@ -115,9 +190,17 @@ export default function ChatRoom({
   return (
     <div className="mx-auto flex h-dvh max-w-2xl flex-col">
       <header className="shrink-0 border-b border-border pt-[env(safe-area-inset-top)]">
-        <div className="px-4 py-3 text-center">
+        <div className="relative px-4 py-3 text-center">
           <h1 className="text-base font-bold">🥟 만두 오피스 v1</h1>
           <p className="text-xs text-muted">통합 회의실</p>
+          <button
+            type="button"
+            onClick={resetConversation}
+            disabled={pending}
+            className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-muted active:opacity-60 disabled:opacity-40"
+          >
+            초기화
+          </button>
         </div>
       </header>
 
