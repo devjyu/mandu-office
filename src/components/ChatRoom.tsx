@@ -1,12 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import BoardView from "@/components/BoardView";
 import Linkified from "@/components/Linkified";
-import { DEV_TAG, TAGS, type AgentId, type ChatMessage } from "@/lib/chat";
-
-// 예전 버전이 대화를 저장하던 localStorage 키. 이제 DB가 기준이며, 초기화할 때 남은 값만 지운다.
-const LEGACY_STORAGE_KEY = "mandu_office_messages";
+import {
+  DEV_TAG,
+  TAGS,
+  kstDay,
+  type AgentId,
+  type ChatMessage,
+} from "@/lib/chat";
 
 const AGENT_LABELS: Record<AgentId, string> = {
   dev: "🧑‍💻 데브",
@@ -28,6 +39,8 @@ const TABS: { id: Tab; label: string }[] = [
 interface Entry extends ChatMessage {
   id: number;
   agent?: AgentId;
+  /** DB의 created_at 원문. '이전 대화 보기'의 커서와 날짜 구분선에 쓴다. */
+  createdAt?: string;
   /** 실패한 요청과 오류 안내는 다음 요청의 대화 기록에서 제외한다. */
   failed?: boolean;
 }
@@ -37,7 +50,7 @@ function parseRows(rows: unknown[]): Entry[] {
   const result: Entry[] = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
-    const { role, content, agent } = row as Record<string, unknown>;
+    const { role, content, agent, created_at } = row as Record<string, unknown>;
     if (role !== "user" && role !== "assistant") continue;
     if (typeof content !== "string") continue;
 
@@ -46,9 +59,33 @@ function parseRows(rows: unknown[]): Entry[] {
     if (typeof agent === "string" && agent in AGENT_LABELS) {
       entry.agent = agent as AgentId;
     }
+    if (typeof created_at === "string") entry.createdAt = created_at;
     result.push(entry);
   }
   return result;
+}
+
+/** created_at을 한국 시간 날짜(YYYY-MM-DD)로 바꾼다. 해석할 수 없으면 null. */
+function dayOf(createdAt: string | undefined): string | null {
+  if (!createdAt) return null;
+  const date = new Date(createdAt);
+  return Number.isNaN(date.getTime()) ? null : kstDay(date);
+}
+
+const DAY_LABEL = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul",
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+  weekday: "short",
+});
+
+function DayDivider({ label }: { label: string }) {
+  return (
+    <li className="my-1 text-center text-xs text-muted" aria-hidden="true">
+      — {label} —
+    </li>
+  );
 }
 
 export default function ChatRoom({
@@ -57,37 +94,57 @@ export default function ChatRoom({
   onUnauthorized: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("chat");
+  // 오늘(한국 시간) 대화. Claude에 보내는 대화 기록은 이 목록에서만 만든다.
   const [entries, setEntries] = useState<Entry[]>([]);
+  // '이전 대화 보기'로 불러온 지난 대화. 화면에만 표시한다.
+  const [olderEntries, setOlderEntries] = useState<Entry[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
-  const [resetting, setResetting] = useState(false);
   // DB에서 대화를 불러오기 전에는 전송을 막는다(불러온 목록이 새 메시지를 덮어쓰는 것 방지).
   const [loaded, setLoaded] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
+  // 서버가 알려 준 '오늘' 날짜와 0시 시각. 자정 경과 확인과 이전 대화 커서에 쓴다.
+  const loadedDay = useRef<string | null>(null);
+  const todayStart = useRef<string | null>(null);
+  // 이전 대화를 위쪽에 붙일 때 보던 위치를 유지하기 위한 값
+  const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
 
-  // 마운트 시 DB에 저장된 대화를 불러온다.
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
+  /**
+   * 오늘 대화를 불러온다.
+   * silent면 실패해도 현재 화면을 유지한다(자정 경과로 다시 불러오는 경우).
+   */
+  const loadToday = useCallback(
+    async (isCancelled: () => boolean, silent: boolean) => {
       try {
         const response = await fetch("/api/messages", { cache: "no-store" });
         if (response.status === 401) {
-          if (!cancelled) onUnauthorized();
+          if (!isCancelled()) onUnauthorized();
           return;
         }
         const data = await response.json().catch(() => null);
         if (!response.ok || !Array.isArray(data?.messages)) {
           throw new Error(data?.error ?? `HTTP ${response.status}`);
         }
-        if (cancelled) return;
+        if (isCancelled()) return;
+
         const saved = parseRows(data.messages);
         nextId.current = saved.length;
+        loadedDay.current =
+          typeof data.today === "string" ? data.today : kstDay();
+        todayStart.current =
+          typeof data.todayStart === "string" ? data.todayStart : null;
         setEntries(saved);
+        setOlderEntries([]);
+        setOlderError(null);
+        setHasMore(data.hasMore === true && todayStart.current !== null);
       } catch {
-        if (cancelled) return;
+        if (isCancelled() || silent) return;
         nextId.current = 1;
         setEntries([
           {
@@ -99,45 +156,80 @@ export default function ChatRoom({
           },
         ]);
       } finally {
-        if (!cancelled) setLoaded(true);
+        if (!isCancelled()) setLoaded(true);
       }
-    }
+    },
+    [onUnauthorized],
+  );
 
-    load();
+  // 마운트 시 오늘 대화를 불러온다.
+  useEffect(() => {
+    let cancelled = false;
+    loadToday(() => cancelled, false);
     return () => {
       cancelled = true;
     };
-  }, [onUnauthorized]);
+  }, [loadToday]);
+
+  // 앱을 켜 둔 채 자정이 지났다면, 앱으로 돌아올 때 새 날짜의 대화로 다시 불러온다.
+  useEffect(() => {
+    function checkNewDay() {
+      if (document.visibilityState !== "visible") return;
+      if (pending || !loaded) return;
+      if (loadedDay.current === null || loadedDay.current === kstDay()) return;
+      // 불러오는 동안 전송이 끼어들지 않도록 잠근다. 성공·실패 모두 loadToday가 해제한다.
+      setLoaded(false);
+      loadToday(() => false, true);
+    }
+    document.addEventListener("visibilitychange", checkNewDay);
+    return () => document.removeEventListener("visibilitychange", checkNewDay);
+  }, [pending, loaded, loadToday]);
 
   // 숨겨진(display: none) 상태에서는 스크롤 위치가 초기화되므로, 회의실로 돌아올 때도 맨 아래로 맞춘다.
+  // 이전 대화를 위쪽에 붙일 때(olderEntries 변경)는 맨 아래로 내리지 않는다.
   useEffect(() => {
     if (tab === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
   }, [entries, pending, tab]);
 
-  async function resetConversation() {
-    if (pending || resetting || !loaded) return;
-    if (!window.confirm("대화 내역을 모두 지울까요?")) return;
+  // 이전 대화가 위에 붙으면 보던 메시지가 그대로 보이도록 스크롤 위치를 보정한다. (iOS Safari는 스크롤 앵커링이 없다.)
+  useLayoutEffect(() => {
+    const anchor = scrollAnchor.current;
+    const main = mainRef.current;
+    if (!anchor || !main) return;
+    main.scrollTop = main.scrollHeight - anchor.height + anchor.top;
+    scrollAnchor.current = null;
+  }, [olderEntries]);
 
-    setResetting(true);
+  async function loadOlder() {
+    if (loadingOlder || !hasMore) return;
+    const cursor = olderEntries[0]?.createdAt ?? todayStart.current;
+    if (!cursor) return;
+
+    setLoadingOlder(true);
+    setOlderError(null);
     try {
-      const response = await fetch("/api/messages", { method: "DELETE" });
+      const response = await fetch(
+        `/api/messages?before=${encodeURIComponent(cursor)}`,
+        { cache: "no-store" },
+      );
       if (response.status === 401) return onUnauthorized();
-      if (!response.ok) {
-        // DB 삭제에 실패했는데 화면만 비우면 새로고침 때 대화가 되살아난다.
-        window.alert("DB의 대화를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
-        return;
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(data?.messages)) {
+        throw new Error(data?.error ?? `HTTP ${response.status}`);
       }
-      setEntries([]);
-      nextId.current = 0;
-      try {
-        window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-      } catch {
-        // 저장소 접근 실패는 무시한다.
+
+      const older = parseRows(data.messages);
+      const main = mainRef.current;
+      if (main) {
+        scrollAnchor.current = { height: main.scrollHeight, top: main.scrollTop };
       }
+      setOlderEntries((current) => [...older, ...current]);
+      // 다음 커서로 쓸 created_at이 없으면 더 불러올 수 없다.
+      setHasMore(data.hasMore === true && older[0]?.createdAt !== undefined);
     } catch {
-      window.alert("네트워크 연결을 확인해 주세요. 대화는 삭제되지 않았어요.");
+      setOlderError("이전 대화를 불러오지 못했어요. 다시 시도해 주세요.");
     } finally {
-      setResetting(false);
+      setLoadingOlder(false);
     }
   }
 
@@ -153,7 +245,7 @@ export default function ChatRoom({
 
   async function send() {
     const content = input.trim();
-    if (!content || pending || resetting || !loaded) return;
+    if (!content || pending || !loaded) return;
 
     const userEntry: Entry = { id: nextId.current++, role: "user", content };
     const history = [...entries.filter((e) => !e.failed), userEntry].map(
@@ -220,27 +312,71 @@ export default function ChatRoom({
     send();
   }
 
+  function renderEntry(entry: Entry, key: string): ReactNode {
+    const mine = entry.role === "user";
+    return (
+      <li
+        key={key}
+        className={`flex flex-col ${mine ? "items-end" : "items-start"}`}
+      >
+        {!mine && entry.agent && (
+          <span className="mb-1 text-xs text-muted">
+            {AGENT_LABELS[entry.agent] ?? AGENT_LABELS.mandu}
+          </span>
+        )}
+        <div
+          className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-6 whitespace-pre-wrap [overflow-wrap:anywhere] ${
+            mine ? "bg-accent text-white" : "border border-border bg-surface"
+          } ${entry.failed && !mine ? "text-red-500" : ""}`}
+        >
+          <Linkified text={entry.content} />
+        </div>
+        {mine && entry.failed && (
+          <button
+            type="button"
+            onClick={() => setInput(entry.content)}
+            className="mt-1 text-xs text-muted underline"
+          >
+            다시 입력창에 넣기
+          </button>
+        )}
+      </li>
+    );
+  }
+
+  /** 이전 대화 목록. 날짜가 바뀌는 지점마다 구분선을 넣고, 마지막에 '오늘' 구분선을 붙인다. */
+  function renderOlder(): ReactNode[] {
+    if (olderEntries.length === 0) return [];
+    const items: ReactNode[] = [];
+    let previousDay: string | null = null;
+    for (const entry of olderEntries) {
+      const day = dayOf(entry.createdAt);
+      if (day && day !== previousDay) {
+        items.push(
+          <DayDivider
+            key={`day-${day}-${entry.id}`}
+            label={DAY_LABEL.format(new Date(entry.createdAt as string))}
+          />,
+        );
+        previousDay = day;
+      }
+      items.push(renderEntry(entry, `old-${entry.id}`));
+    }
+    items.push(<DayDivider key="day-today" label="오늘" />);
+    return items;
+  }
+
   // 회의실 UI는 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
   const chatHidden = tab !== "chat" ? "hidden" : "";
 
   return (
     <div className="mx-auto flex h-dvh max-w-2xl flex-col">
       <header className="shrink-0 border-b border-border pt-[env(safe-area-inset-top)]">
-        <div className="relative px-4 py-3 text-center">
+        <div className="px-4 py-3 text-center">
           <h1 className="text-base font-bold">🥟 만두 오피스 v1</h1>
           <p className="text-xs text-muted">
             {tab === "chat" ? "통합 회의실" : "통합 할 일 보드"}
           </p>
-          {tab === "chat" && (
-            <button
-              type="button"
-              onClick={resetConversation}
-              disabled={pending || resetting || !loaded}
-              className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-muted active:opacity-60 disabled:opacity-40"
-            >
-              초기화
-            </button>
-          )}
         </div>
       </header>
 
@@ -274,6 +410,7 @@ export default function ChatRoom({
       {tab === "board" && <BoardView onUnauthorized={onUnauthorized} />}
 
       <main
+        ref={mainRef}
         className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 ${chatHidden}`}
       >
         {!loaded && (
@@ -281,7 +418,28 @@ export default function ChatRoom({
             대화 내역을 불러오는 중…
           </p>
         )}
-        {loaded && entries.length === 0 && (
+        {loaded && hasMore && (
+          <div className="mb-4 text-center">
+            <button
+              type="button"
+              onClick={loadOlder}
+              disabled={loadingOlder}
+              className="h-10 rounded-full border border-border bg-surface px-4 text-sm text-muted active:opacity-60 disabled:opacity-40"
+            >
+              {loadingOlder
+                ? "불러오는 중…"
+                : olderEntries.length > 0
+                  ? "더 이전 대화 보기"
+                  : "이전 대화 보기"}
+            </button>
+            {olderError && (
+              <p className="mt-2 text-xs text-red-500" role="alert">
+                {olderError}
+              </p>
+            )}
+          </div>
+        )}
+        {loaded && entries.length === 0 && olderEntries.length === 0 && (
           <p className="mt-16 text-center text-sm leading-6 text-muted">
             무엇을 도와드릴까요?
             <br />
@@ -289,39 +447,8 @@ export default function ChatRoom({
           </p>
         )}
         <ul className="flex flex-col gap-3" aria-live="polite">
-          {entries.map((entry) => {
-            const mine = entry.role === "user";
-            return (
-              <li
-                key={entry.id}
-                className={`flex flex-col ${mine ? "items-end" : "items-start"}`}
-              >
-                {!mine && entry.agent && (
-                  <span className="mb-1 text-xs text-muted">
-                    {AGENT_LABELS[entry.agent] ?? AGENT_LABELS.mandu}
-                  </span>
-                )}
-                <div
-                  className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-6 whitespace-pre-wrap [overflow-wrap:anywhere] ${
-                    mine
-                      ? "bg-accent text-white"
-                      : "border border-border bg-surface"
-                  } ${entry.failed && !mine ? "text-red-500" : ""}`}
-                >
-                  <Linkified text={entry.content} />
-                </div>
-                {mine && entry.failed && (
-                  <button
-                    type="button"
-                    onClick={() => setInput(entry.content)}
-                    className="mt-1 text-xs text-muted underline"
-                  >
-                    다시 입력창에 넣기
-                  </button>
-                )}
-              </li>
-            );
-          })}
+          {renderOlder()}
+          {entries.map((entry) => renderEntry(entry, `today-${entry.id}`))}
         </ul>
         {pending && <p className="mt-3 text-sm text-muted">답변을 작성 중…</p>}
         <div ref={bottomRef} />
@@ -363,7 +490,7 @@ export default function ChatRoom({
           />
           <button
             type="submit"
-            disabled={!input.trim() || pending || resetting || !loaded}
+            disabled={!input.trim() || pending || !loaded}
             className="h-11 shrink-0 rounded-2xl bg-accent px-4 font-semibold text-white disabled:opacity-40"
           >
             전송
