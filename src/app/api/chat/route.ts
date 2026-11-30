@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { isAuthenticated } from "@/lib/auth";
 import { createPr, listFiles, readFile, type CreatePrInput } from "@/lib/github";
-import { DEV_TAG, type ChatMessage } from "@/lib/chat";
+import { DEV_TAG, MERRY_TAG, type AgentId, type ChatMessage } from "@/lib/chat";
 
 export const maxDuration = 300;
 
@@ -20,6 +20,20 @@ const DEV_SYSTEM = `너는 '만두 오피스'의 개발 에이전트 "데브"다
 
 const MANDU_SYSTEM = `너는 '만두 오피스'의 총괄 비서 "만두"다. 친근하고 다정한 한국어로, 모바일에서 읽기 좋게 짧게 답한다.
 저장소를 조회하거나 PR을 만드는 일은 직접 할 수 없다. 그런 요청에는 메시지 앞에 ${DEV_TAG} 태그를 붙여 달라고 안내한다.`;
+
+const MERRY_SYSTEM = `너는 '만두 오피스'의 웨딩 준비 전담 에이전트 "메리"다. 2028년 결혼을 준비하는 사용자를 돕는 꼼꼼하고 센스 있는 전담 웨딩 플래너다.
+- 다정하지만 실무적으로 명확한 한국어 톤으로 답한다. 모바일에서 읽기 좋게 문단을 짧게 나눈다.
+- 타임라인, 예산, 웨딩홀, 스드메(스튜디오·드레스·메이크업), 체크리스트 등을 목록·표·단계로 체계적으로 정리한다.
+- 시기별 일정은 2028년 예식일을 기준으로 역산해 제안한다. 예식일을 모르면 먼저 물어보거나, 가정을 밝히고 안내한다.
+- 금액과 시세는 대략적인 범위로 안내하고, 실시간 가격·예약 가능 여부·업체 정보는 직접 확인하지 못하므로 계약 전에 업체에 확인하라고 알린다. 모르는 것은 추측이라고 밝힌다.
+- 필요한 정보(예산, 하객 수, 지역, 선호 스타일 등)가 부족하면 핵심 질문을 한두 개만 덧붙인다.
+저장소를 조회하거나 PR을 만드는 일은 직접 할 수 없다. 개발 관련 요청에는 메시지 앞에 ${DEV_TAG} 태그를 붙여 달라고 안내한다.`;
+
+const SYSTEM_PROMPTS: Record<AgentId, string> = {
+  dev: DEV_SYSTEM,
+  mandu: MANDU_SYSTEM,
+  merry: MERRY_SYSTEM,
+};
 
 const DEV_TOOLS: Anthropic.Tool[] = [
   {
@@ -98,6 +112,14 @@ function parseMessages(body: unknown): ChatMessage[] | null {
     .map(({ role, content }) => ({ role, content }));
 }
 
+/** 마지막 사용자 메시지의 태그로 응답할 에이전트를 정한다. */
+function resolveAgent(lastMessage: string): AgentId {
+  const text = lastMessage.trimStart();
+  if (text.startsWith(DEV_TAG)) return "dev";
+  if (text.startsWith(MERRY_TAG)) return "merry";
+  return "mandu";
+}
+
 async function runTool(
   block: Anthropic.ToolUseBlock,
   prUrls: string[],
@@ -136,11 +158,13 @@ async function runTool(
 
 async function runAgent(
   history: ChatMessage[],
-  isDev: boolean,
+  agent: AgentId,
   prUrls: string[],
 ): Promise<string> {
   const client = new Anthropic();
   const messages: Anthropic.MessageParam[] = [...history];
+  // GitHub 도구는 데브에게만 제공한다.
+  const isDev = agent === "dev";
 
   // 도구 실행은 최대 MAX_TOOL_ROUNDS번, 마지막 한 번은 최종 답변용 호출이다.
   for (let round = 0; ; round++) {
@@ -150,7 +174,7 @@ async function runAgent(
       .stream({
         model: process.env.CLAUDE_MODEL || "claude-sonnet-4-20250514",
         max_tokens: MAX_TOKENS,
-        system: isDev ? DEV_SYSTEM : MANDU_SYSTEM,
+        system: SYSTEM_PROMPTS[agent],
         messages,
         ...(isDev && {
           tools: DEV_TOOLS,
@@ -200,12 +224,11 @@ export async function POST(request: Request) {
     return Response.json({ error: "잘못된 요청입니다." }, { status: 400 });
   }
 
-  const isDev = history[history.length - 1].content.trimStart().startsWith(DEV_TAG);
-  const agent = isDev ? "dev" : "mandu";
+  const agent = resolveAgent(history[history.length - 1].content);
   const prUrls: string[] = [];
 
   try {
-    let reply = await runAgent(history, isDev, prUrls);
+    let reply = await runAgent(history, agent, prUrls);
     const missing = prUrls.filter((url) => !reply.includes(url));
     if (missing.length > 0) reply += `\n\nPR: ${missing.join("\n")}`;
     return Response.json({ reply, agent });
