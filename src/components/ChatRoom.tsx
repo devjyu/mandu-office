@@ -110,7 +110,7 @@ export default function ChatRoom({
     <div className="mx-auto flex h-dvh max-w-2xl flex-col">
       <header className="shrink-0 border-b border-border pt-[env(safe-area-inset-top)]">
         <div className="px-4 py-3 text-center">
-          <h1 className="text-base font-bold">🥟 만두 오피스</h1>
+          <h1 className="text-base font-bold">🥟 만두 오피스 v1</h1>
           <p className="text-xs text-muted">통합 회의실</p>
         </div>
       </header>
