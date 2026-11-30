@@ -10,6 +10,10 @@ const AGENT_LABELS: Record<AgentId, string> = {
   dev: "🧑‍💻 데브",
   mandu: "🥟 만두",
   merry: "💐 메리",
+  kanu: "☕ 카누",
+  dubu: "🐶 두부",
+  hodu: "🌰 호두",
+  uyu: "🥛 우유",
 };
 
 interface Entry extends ChatMessage {
@@ -252,13 +256,14 @@ export default function ChatRoom({
       </main>
 
       <footer className="shrink-0 border-t border-border px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <div className="mb-2 flex gap-2">
+        {/* 태그가 많아도 줄바꿈 없이 가로로 스크롤한다. */}
+        <div className="-mx-3 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {TAGS.map((tag) => (
             <button
               key={tag}
               type="button"
               onClick={() => insertTag(tag)}
-              className="rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium active:opacity-60"
+              className="shrink-0 rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium whitespace-nowrap active:opacity-60"
             >
               {tag}
             </button>
