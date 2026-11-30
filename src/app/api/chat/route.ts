@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { isAuthenticated } from "@/lib/auth";
 import { createPr, listFiles, readFile, type CreatePrInput } from "@/lib/github";
+import { insertMessage } from "@/lib/supabase";
 import {
   DEV_TAG,
   DUBU_TAG,
@@ -173,6 +174,30 @@ function resolveAgent(lastMessage: string): AgentId {
   return "mandu";
 }
 
+/**
+ * 사용자 메시지와 AI 응답을 messages 테이블에 각각 INSERT한다.
+ * 저장 실패가 이미 만들어진 응답(예: 생성된 PR URL)을 가리지 않도록 로그만 남긴다.
+ */
+async function saveExchange(
+  userContent: string,
+  userCreatedAt: string,
+  reply: string,
+  agent: AgentId,
+): Promise<void> {
+  try {
+    // 순서가 뒤바뀌지 않도록 사용자 메시지를 먼저 저장한다.
+    await insertMessage({
+      role: "user",
+      agent: null,
+      content: userContent,
+      created_at: userCreatedAt,
+    });
+    await insertMessage({ role: "assistant", agent, content: reply });
+  } catch (error) {
+    console.error("[api/chat] 대화 저장 실패", error);
+  }
+}
+
 async function runTool(
   block: Anthropic.ToolUseBlock,
   prUrls: string[],
@@ -272,27 +297,29 @@ export async function POST(request: Request) {
     return Response.json({ error: "인증이 필요합니다." }, { status: 401 });
   }
 
+  const receivedAt = new Date().toISOString();
   const history = parseMessages(await request.json().catch(() => null));
   if (!history) {
     return Response.json({ error: "잘못된 요청입니다." }, { status: 400 });
   }
 
-  const agent = resolveAgent(history[history.length - 1].content);
+  const userContent = history[history.length - 1].content;
+  const agent = resolveAgent(userContent);
   const prUrls: string[] = [];
 
   try {
     let reply = await runAgent(history, agent, prUrls);
     const missing = prUrls.filter((url) => !reply.includes(url));
     if (missing.length > 0) reply += `\n\nPR: ${missing.join("\n")}`;
+    await saveExchange(userContent, receivedAt, reply, agent);
     return Response.json({ reply, agent });
   } catch (error) {
     console.error("[api/chat]", error);
     // PR을 만든 뒤 실패했다면 URL을 알려야 중복 PR을 만들지 않는다.
     if (prUrls.length > 0) {
-      return Response.json({
-        reply: `PR은 생성됐지만 마무리 답변을 받지 못했어요.\n${prUrls.join("\n")}`,
-        agent,
-      });
+      const reply = `PR은 생성됐지만 마무리 답변을 받지 못했어요.\n${prUrls.join("\n")}`;
+      await saveExchange(userContent, receivedAt, reply, agent);
+      return Response.json({ reply, agent });
     }
     const detail =
       error instanceof Anthropic.APIError
