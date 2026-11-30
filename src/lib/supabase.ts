@@ -15,6 +15,31 @@ export interface MemoryRow {
   content: string;
 }
 
+/** 할 일 보드에서 쓰는 카테고리 */
+export const TASK_CATEGORIES = [
+  "웨딩",
+  "반려견",
+  "일정",
+  "재테크",
+  "운동",
+  "업무·공부",
+] as const;
+
+export type TaskCategory = (typeof TASK_CATEGORIES)[number];
+
+export const MAX_TASK_TITLE_LENGTH = 200;
+export const MAX_TASK_DUE_DATE_LENGTH = 100;
+
+/** DB tasks 테이블의 한 행 */
+export interface TaskRow {
+  id: number | string;
+  category: string;
+  title: string;
+  due_date: string | null;
+  is_completed: boolean;
+  created_at?: string;
+}
+
 /** 앞뒤 공백과 감싸진 따옴표(", ')를 제거한다. */
 function stripWrapping(value: string): string {
   return value
@@ -48,7 +73,7 @@ function config() {
 }
 
 interface RequestInitLike {
-  method?: "GET" | "POST" | "DELETE";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   query?: string;
   body?: unknown;
   prefer?: string;
@@ -56,7 +81,7 @@ interface RequestInitLike {
 
 /** Supabase REST(PostgREST) 호출. 서버에서만 사용한다(service role 키). */
 async function supabaseRequest(
-  table: "messages" | "memories",
+  table: "messages" | "memories" | "tasks",
   init: RequestInitLike = {},
 ): Promise<Response> {
   const { cleanBaseUrl, key } = config();
@@ -132,4 +157,130 @@ export async function addMemory(
     body: { category, content },
     prefer: "return=minimal",
   });
+}
+
+/** 새 할 일 입력을 검증·정규화한다. 실패하면 사용자에게 보여 줄 오류 메시지를 돌려준다. */
+export function parseNewTask(input: {
+  category?: unknown;
+  title?: unknown;
+  dueDate?: unknown;
+}):
+  | { ok: true; category: TaskCategory; title: string; dueDate: string | null }
+  | { ok: false; error: string } {
+  const category =
+    typeof input.category === "string" ? input.category.trim() : "";
+  if (!(TASK_CATEGORIES as readonly string[]).includes(category)) {
+    return {
+      ok: false,
+      error: `category는 ${TASK_CATEGORIES.join(", ")} 중 하나여야 합니다.`,
+    };
+  }
+
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  if (!title) {
+    return { ok: false, error: "title은 비어 있지 않은 문자열이어야 합니다." };
+  }
+  if (title.length > MAX_TASK_TITLE_LENGTH) {
+    return {
+      ok: false,
+      error: `title은 ${MAX_TASK_TITLE_LENGTH}자 이하여야 합니다.`,
+    };
+  }
+
+  let dueDate: string | null = null;
+  if (input.dueDate !== undefined && input.dueDate !== null) {
+    if (typeof input.dueDate !== "string") {
+      return { ok: false, error: "due_date는 문자열이어야 합니다." };
+    }
+    const trimmed = input.dueDate.trim();
+    if (trimmed.length > MAX_TASK_DUE_DATE_LENGTH) {
+      return {
+        ok: false,
+        error: `due_date는 ${MAX_TASK_DUE_DATE_LENGTH}자 이하여야 합니다.`,
+      };
+    }
+    dueDate = trimmed || null;
+  }
+
+  return { ok: true, category: category as TaskCategory, title, dueDate };
+}
+
+/**
+ * 할 일 id를 검증한다. id는 쿼리스트링에 들어가므로
+ * 숫자 또는 영문·숫자·'-'·'_' 로만 된 문자열(최대 64자)만 허용한다.
+ */
+export function parseTaskId(value: unknown): string | null {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
+  }
+  if (typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value)) {
+    return value;
+  }
+  return null;
+}
+
+function requireTaskId(id: unknown): string {
+  const parsed = parseTaskId(id);
+  if (parsed === null) throw new Error("올바르지 않은 할 일 id입니다.");
+  return parsed;
+}
+
+const TASK_COLUMNS = "id,category,title,due_date,is_completed,created_at";
+
+/** 전체 할 일을 조회한다. 미완료가 먼저, 같은 상태 안에서는 최신순. */
+export async function getTasks(): Promise<TaskRow[]> {
+  const response = await supabaseRequest("tasks", {
+    query: `select=${TASK_COLUMNS}&order=is_completed.asc,created_at.desc`,
+  });
+  return (await response.json()) as TaskRow[];
+}
+
+/** tasks 테이블에 새 할 일을 저장하고 생성된 행을 돌려준다. */
+export async function addTask(
+  category: string,
+  title: string,
+  dueDate?: string | null,
+): Promise<TaskRow> {
+  const response = await supabaseRequest("tasks", {
+    method: "POST",
+    query: `select=${TASK_COLUMNS}`,
+    body: {
+      category,
+      title,
+      is_completed: false,
+      ...(dueDate ? { due_date: dueDate } : {}),
+    },
+    prefer: "return=representation",
+  });
+  const rows = (await response.json()) as TaskRow[];
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error("할 일이 저장됐는지 확인하지 못했습니다.");
+  }
+  return rows[0];
+}
+
+/** 특정 할 일의 완료 상태를 바꾼다. 해당 id가 없으면 null. */
+export async function toggleTask(
+  id: number | string,
+  isCompleted: boolean,
+): Promise<TaskRow | null> {
+  const response = await supabaseRequest("tasks", {
+    method: "PATCH",
+    query: `id=eq.${requireTaskId(id)}&select=${TASK_COLUMNS}`,
+    body: { is_completed: isCompleted },
+    prefer: "return=representation",
+  });
+  const rows = (await response.json()) as TaskRow[];
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+/** 특정 할 일을 삭제한다. 삭제된 행이 있으면 true. */
+export async function deleteTask(id: number | string): Promise<boolean> {
+  const response = await supabaseRequest("tasks", {
+    method: "DELETE",
+    query: `id=eq.${requireTaskId(id)}&select=id`,
+    prefer: "return=representation",
+  });
+  const rows = (await response.json()) as unknown[];
+  return Array.isArray(rows) && rows.length > 0;
 }
