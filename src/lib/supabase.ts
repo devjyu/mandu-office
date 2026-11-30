@@ -9,6 +9,14 @@ export interface MessageRow {
   created_at?: string;
 }
 
+/** 앞뒤 공백과 감싸진 따옴표(", ')를 제거한다. */
+function stripWrapping(value: string): string {
+  return value
+    .trim()
+    .replace(/^["']+|["']+$/g, "")
+    .trim();
+}
+
 function config() {
   const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = process.env;
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
@@ -16,9 +24,23 @@ function config() {
       "SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY 환경변수를 모두 설정해야 합니다.",
     );
   }
+
+  // 끝의 슬래시(/+)와 '/rest/v1'(반복/조합 포함)을 제거해 베이스 URL만 남긴다.
+  const cleanBaseUrl = stripWrapping(SUPABASE_URL).replace(
+    /(?:\/rest\/v1|\/)+$/i,
+    "",
+  );
+  const key = stripWrapping(SUPABASE_SERVICE_ROLE_KEY);
+
+  if (!cleanBaseUrl || !key) {
+    throw new Error(
+      "SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY 환경변수를 모두 설정해야 합니다.",
+    );
+  }
+
   return {
-    url: `${SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/messages`,
-    key: SUPABASE_SERVICE_ROLE_KEY,
+    url: `${cleanBaseUrl}/rest/v1/messages`,
+    key,
   };
 }
 
