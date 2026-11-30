@@ -4,7 +4,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Linkified from "@/components/Linkified";
 import { DEV_TAG, TAGS, type AgentId, type ChatMessage } from "@/lib/chat";
 
-const STORAGE_KEY = "mandu_office_messages";
+// 예전 버전이 대화를 저장하던 localStorage 키. 이제 DB가 기준이며, 초기화할 때 남은 값만 지운다.
+const LEGACY_STORAGE_KEY = "mandu_office_messages";
 
 const AGENT_LABELS: Record<AgentId, string> = {
   dev: "🧑‍💻 데브",
@@ -23,48 +24,23 @@ interface Entry extends ChatMessage {
   failed?: boolean;
 }
 
-/** localStorage에서 대화를 읽는다. 형식이 맞지 않는 항목은 버린다. */
-function loadEntries(): Entry[] {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+/** /api/messages 응답의 행을 화면용 항목으로 바꾼다. 형식이 맞지 않는 행은 버린다. */
+function parseRows(rows: unknown[]): Entry[] {
+  const result: Entry[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const { role, content, agent } = row as Record<string, unknown>;
+    if (role !== "user" && role !== "assistant") continue;
+    if (typeof content !== "string") continue;
 
-    const result: Entry[] = [];
-    for (const item of parsed) {
-      if (!item || typeof item !== "object") continue;
-      const { id, role, content, agent, failed } = item as Record<
-        string,
-        unknown
-      >;
-      if (typeof id !== "number" || !Number.isFinite(id)) continue;
-      if (role !== "user" && role !== "assistant") continue;
-      if (typeof content !== "string") continue;
-
-      const entry: Entry = { id, role, content };
-      if (typeof agent === "string" && agent in AGENT_LABELS) {
-        entry.agent = agent as AgentId;
-      }
-      if (failed === true) entry.failed = true;
-      result.push(entry);
+    // DB의 id 형식에 의존하지 않도록 화면용 id는 순서대로 새로 매긴다.
+    const entry: Entry = { id: result.length, role, content };
+    if (typeof agent === "string" && agent in AGENT_LABELS) {
+      entry.agent = agent as AgentId;
     }
-    return result;
-  } catch {
-    return [];
+    result.push(entry);
   }
-}
-
-function saveEntries(entries: Entry[]) {
-  try {
-    if (entries.length === 0) {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
-    }
-  } catch {
-    // 용량 초과나 저장소 차단 상황에서는 저장만 포기한다.
-  }
+  return result;
 }
 
 export default function ChatRoom({
@@ -75,40 +51,83 @@ export default function ChatRoom({
   const [entries, setEntries] = useState<Entry[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
-  // 저장된 대화를 불러오기 전에는 저장하지 않는다(빈 배열이 기존 기록을 덮어쓰는 것 방지).
-  const [hydrated, setHydrated] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  // DB에서 대화를 불러오기 전에는 전송을 막는다(불러온 목록이 새 메시지를 덮어쓰는 것 방지).
+  const [loaded, setLoaded] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
 
-  // 마운트 후에만 localStorage를 읽어 hydration 불일치를 피한다.
+  // 마운트 시 DB에 저장된 대화를 불러온다.
   useEffect(() => {
-    const saved = loadEntries();
-    if (saved.length > 0) {
-      nextId.current = Math.max(...saved.map((e) => e.id)) + 1;
-      setEntries(saved);
-    }
-    setHydrated(true);
-  }, []);
+    let cancelled = false;
 
-  useEffect(() => {
-    if (!hydrated) return;
-    saveEntries(entries);
-  }, [entries, hydrated]);
+    async function load() {
+      try {
+        const response = await fetch("/api/messages", { cache: "no-store" });
+        if (response.status === 401) {
+          if (!cancelled) onUnauthorized();
+          return;
+        }
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !Array.isArray(data?.messages)) {
+          throw new Error(data?.error ?? `HTTP ${response.status}`);
+        }
+        if (cancelled) return;
+        const saved = parseRows(data.messages);
+        nextId.current = saved.length;
+        setEntries(saved);
+      } catch {
+        if (cancelled) return;
+        nextId.current = 1;
+        setEntries([
+          {
+            id: 0,
+            role: "assistant",
+            content:
+              "저장된 대화 내역을 불러오지 못했어요. 새로고침하면 다시 시도해요.",
+            failed: true,
+          },
+        ]);
+      } finally {
+        if (!cancelled) setLoaded(true);
+      }
+    }
+
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [onUnauthorized]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [entries, pending]);
 
-  function resetConversation() {
-    if (pending) return;
+  async function resetConversation() {
+    if (pending || resetting || !loaded) return;
     if (!window.confirm("대화 내역을 모두 지울까요?")) return;
-    setEntries([]);
-    nextId.current = 0;
+
+    setResetting(true);
     try {
-      window.localStorage.removeItem(STORAGE_KEY);
+      const response = await fetch("/api/messages", { method: "DELETE" });
+      if (response.status === 401) return onUnauthorized();
+      if (!response.ok) {
+        // DB 삭제에 실패했는데 화면만 비우면 새로고침 때 대화가 되살아난다.
+        window.alert("DB의 대화를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.");
+        return;
+      }
+      setEntries([]);
+      nextId.current = 0;
+      try {
+        window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+      } catch {
+        // 저장소 접근 실패는 무시한다.
+      }
     } catch {
-      // 저장소 접근 실패는 무시한다.
+      window.alert("네트워크 연결을 확인해 주세요. 대화는 삭제되지 않았어요.");
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -124,7 +143,7 @@ export default function ChatRoom({
 
   async function send() {
     const content = input.trim();
-    if (!content || pending) return;
+    if (!content || pending || resetting || !loaded) return;
 
     const userEntry: Entry = { id: nextId.current++, role: "user", content };
     const history = [...entries.filter((e) => !e.failed), userEntry].map(
@@ -200,7 +219,7 @@ export default function ChatRoom({
           <button
             type="button"
             onClick={resetConversation}
-            disabled={pending}
+            disabled={pending || resetting || !loaded}
             className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-muted active:opacity-60 disabled:opacity-40"
           >
             초기화
@@ -209,7 +228,12 @@ export default function ChatRoom({
       </header>
 
       <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
-        {entries.length === 0 && (
+        {!loaded && (
+          <p className="mt-16 text-center text-sm text-muted">
+            대화 내역을 불러오는 중…
+          </p>
+        )}
+        {loaded && entries.length === 0 && (
           <p className="mt-16 text-center text-sm leading-6 text-muted">
             무엇을 도와드릴까요?
             <br />
@@ -289,7 +313,7 @@ export default function ChatRoom({
           />
           <button
             type="submit"
-            disabled={!input.trim() || pending}
+            disabled={!input.trim() || pending || resetting || !loaded}
             className="h-11 shrink-0 rounded-2xl bg-accent px-4 font-semibold text-white disabled:opacity-40"
           >
             전송
