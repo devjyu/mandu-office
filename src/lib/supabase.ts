@@ -9,6 +9,12 @@ export interface MessageRow {
   created_at?: string;
 }
 
+/** DB memories 테이블의 한 행 (사용자 공용 기억) */
+export interface MemoryRow {
+  category: string;
+  content: string;
+}
+
 /** 앞뒤 공백과 감싸진 따옴표(", ')를 제거한다. */
 function stripWrapping(value: string): string {
   return value
@@ -38,22 +44,23 @@ function config() {
     );
   }
 
-  return {
-    url: `${cleanBaseUrl}/rest/v1/messages`,
-    key,
-  };
+  return { cleanBaseUrl, key };
+}
+
+interface RequestInitLike {
+  method?: "GET" | "POST" | "DELETE";
+  query?: string;
+  body?: unknown;
+  prefer?: string;
 }
 
 /** Supabase REST(PostgREST) 호출. 서버에서만 사용한다(service role 키). */
-export async function supabaseMessages(
-  init: {
-    method?: "GET" | "POST" | "DELETE";
-    query?: string;
-    body?: unknown;
-    prefer?: string;
-  } = {},
+async function supabaseRequest(
+  table: "messages" | "memories",
+  init: RequestInitLike = {},
 ): Promise<Response> {
-  const { url, key } = config();
+  const { cleanBaseUrl, key } = config();
+  const url = `${cleanBaseUrl}/rest/v1/${table}`;
   const method = init.method ?? "GET";
   const response = await fetch(`${url}${init.query ? `?${init.query}` : ""}`, {
     method,
@@ -71,10 +78,15 @@ export async function supabaseMessages(
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).slice(0, 500);
     throw new Error(
-      `Supabase ${method} messages 실패 (${response.status}): ${detail}`,
+      `Supabase ${method} ${table} 실패 (${response.status}): ${detail}`,
     );
   }
   return response;
+}
+
+/** messages 테이블 호출. */
+export function supabaseMessages(init: RequestInitLike = {}): Promise<Response> {
+  return supabaseRequest("messages", init);
 }
 
 /** created_at 오름차순으로 전체 대화를 조회한다. */
@@ -98,6 +110,26 @@ export async function deleteAllMessages(): Promise<void> {
   await supabaseMessages({
     method: "DELETE",
     query: "id=not.is.null",
+    prefer: "return=minimal",
+  });
+}
+
+/** created_at 오름차순으로 전체 공용 기억(category, content)을 조회한다. */
+export async function getMemories(): Promise<MemoryRow[]> {
+  const response = await supabaseRequest("memories", {
+    query: "select=category,content&order=created_at.asc",
+  });
+  return (await response.json()) as MemoryRow[];
+}
+
+/** memories 테이블에 새 기억을 저장한다. */
+export async function addMemory(
+  category: string,
+  content: string,
+): Promise<void> {
+  await supabaseRequest("memories", {
+    method: "POST",
+    body: { category, content },
     prefer: "return=minimal",
   });
 }
