@@ -1,4 +1,8 @@
-import type { AgentId } from "@/lib/chat";
+import {
+  TASK_CATEGORIES,
+  type AgentId,
+  type TaskCategory,
+} from "@/lib/chat";
 
 /** DB messages 테이블의 한 행 */
 export interface MessageRow {
@@ -15,17 +19,9 @@ export interface MemoryRow {
   content: string;
 }
 
-/** 할 일 보드에서 쓰는 카테고리 */
-export const TASK_CATEGORIES = [
-  "웨딩",
-  "반려견",
-  "일정",
-  "재테크",
-  "운동",
-  "업무·공부",
-] as const;
-
-export type TaskCategory = (typeof TASK_CATEGORIES)[number];
+/** 할 일 보드 카테고리. 클라이언트도 쓰도록 chat.ts에 정의하고 여기서 다시 내보낸다. */
+export { TASK_CATEGORIES };
+export type { TaskCategory };
 
 export const MAX_TASK_TITLE_LENGTH = 200;
 export const MAX_TASK_DUE_DATE_LENGTH = 100;
