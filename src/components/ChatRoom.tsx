@@ -2,11 +2,17 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Linkified from "@/components/Linkified";
-import { DEV_TAG, TAGS, type ChatMessage } from "@/lib/chat";
+import { DEV_TAG, TAGS, type AgentId, type ChatMessage } from "@/lib/chat";
+
+const AGENT_LABELS: Record<AgentId, string> = {
+  dev: "🧑‍💻 데브",
+  mandu: "🥟 만두",
+  merry: "💐 메리",
+};
 
 interface Entry extends ChatMessage {
   id: number;
-  agent?: "dev" | "mandu";
+  agent?: AgentId;
   /** 실패한 요청과 오류 안내는 다음 요청의 대화 기록에서 제외한다. */
   failed?: boolean;
 }
@@ -133,7 +139,7 @@ export default function ChatRoom({
               >
                 {!mine && entry.agent && (
                   <span className="mb-1 text-xs text-muted">
-                    {entry.agent === "dev" ? "🧑‍💻 데브" : "🥟 만두"}
+                    {AGENT_LABELS[entry.agent] ?? AGENT_LABELS.mandu}
                   </span>
                 )}
                 <div
