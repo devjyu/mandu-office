@@ -25,6 +25,17 @@ export type AgentId =
   | "hodu"
   | "uyu";
 
+/** 화면에 표시하는 에이전트 이름(이모지 포함) */
+export const AGENT_LABELS: Record<AgentId, string> = {
+  dev: "🧑‍💻 데브",
+  mandu: "🥟 만두",
+  merry: "💐 메리",
+  kanu: "☕ 카누",
+  dubu: "🐶 두부",
+  hodu: "🌰 호두",
+  uyu: "🥛 우유",
+};
+
 /** 만두가 업무를 위임할 수 있는 에이전트. 데브(개발)와 만두 자신은 제외한다. */
 export type DelegateTarget = Exclude<AgentId, "dev" | "mandu">;
 

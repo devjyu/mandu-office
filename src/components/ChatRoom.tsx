@@ -10,8 +10,10 @@ import {
   type ReactNode,
 } from "react";
 import BoardView from "@/components/BoardView";
+import DelegationTrace from "@/components/DelegationTrace";
 import Linkified from "@/components/Linkified";
 import {
+  AGENT_LABELS,
   DEFAULT_ROOM,
   DEV_TAG,
   ROOM_DEFAULT_AGENT,
@@ -20,18 +22,10 @@ import {
   kstDay,
   type AgentId,
   type ChatMessage,
+  type DelegationTrace as TraceData,
   type RoomId,
 } from "@/lib/chat";
-
-const AGENT_LABELS: Record<AgentId, string> = {
-  dev: "🧑‍💻 데브",
-  mandu: "🥟 만두",
-  merry: "💐 메리",
-  kanu: "☕ 카누",
-  dubu: "🐶 두부",
-  hodu: "🌰 호두",
-  uyu: "🥛 우유",
-};
+import { parseDelegations } from "@/lib/delegation";
 
 type Tab = "chat" | "board";
 
@@ -52,6 +46,8 @@ const NAV_ITEMS: NavItem[] = [
 interface Entry extends ChatMessage {
   id: number;
   agent?: AgentId;
+  /** 만두가 다른 에이전트에게 위임한 과정. 말풍선 아래에 접이식으로 보여 준다. */
+  delegations?: TraceData[];
   /** DB의 created_at 원문. '이전 대화 보기'의 커서와 날짜 구분선에 쓴다. */
   createdAt?: string;
   /** 실패한 요청과 오류 안내는 다음 요청의 대화 기록에서 제외한다. */
@@ -63,7 +59,10 @@ function parseRows(rows: unknown[]): Entry[] {
   const result: Entry[] = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
-    const { role, content, agent, created_at } = row as Record<string, unknown>;
+    const { role, content, agent, created_at, delegations } = row as Record<
+      string,
+      unknown
+    >;
     if (role !== "user" && role !== "assistant") continue;
     if (typeof content !== "string") continue;
 
@@ -73,6 +72,11 @@ function parseRows(rows: unknown[]): Entry[] {
       entry.agent = agent as AgentId;
     }
     if (typeof created_at === "string") entry.createdAt = created_at;
+    // 위임 내역은 assistant 행에만 있다. 형식이 맞지 않으면 버린다.
+    if (role === "assistant") {
+      const traces = parseDelegations(delegations);
+      if (traces) entry.delegations = traces;
+    }
     result.push(entry);
   }
   return result;
@@ -344,6 +348,7 @@ export default function ChatRoom({
       if (!response.ok || !data?.reply) {
         fail(data?.error ?? `요청에 실패했습니다. (${response.status})`);
       } else {
+        const delegations = parseDelegations(data.delegations);
         setEntries((current) => [
           ...current,
           {
@@ -351,6 +356,7 @@ export default function ChatRoom({
             role: "assistant",
             content: data.reply,
             agent: data.agent,
+            ...(delegations ? { delegations } : {}),
           },
         ]);
       }
@@ -395,6 +401,9 @@ export default function ChatRoom({
         >
           <Linkified text={entry.content} />
         </div>
+        {!mine && entry.delegations && (
+          <DelegationTrace traces={entry.delegations} />
+        )}
         {mine && entry.failed && (
           <button
             type="button"
