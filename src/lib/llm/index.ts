@@ -25,6 +25,14 @@ const RUN_BUDGET_MS = 240_000;
 /** 대체 모델로 다시 실행하려면 최소한 이만큼은 남아 있어야 한다. */
 const MIN_FALLBACK_MS = 20_000;
 
+/**
+ * 한 요청의 전체 실행 예산이 끝나는 시각(epoch ms)을 새로 만든다.
+ * 만두와 하위 에이전트처럼 한 요청 안에서 여러 번 실행할 때는 이 값을 한 번만 만들어 공유한다.
+ */
+export function newRunDeadline(): number {
+  return Date.now() + RUN_BUDGET_MS;
+}
+
 /** 에이전트별 모델 지정 환경변수. 값 형식은 `provider:모델ID`(예: openai:<모델 ID>). */
 const MODEL_ENV: Record<AgentId, string> = {
   dev: "DEV_MODEL",
@@ -133,22 +141,31 @@ function dispatch(spec: ModelSpec, params: Omit<AgentRunParams, "model">): Promi
 /**
  * 에이전트에 지정된 provider의 도구 호출 루프를 실행한다.
  *
+ * `deadline`(epoch ms)을 넘기면 그 시각까지만 실행한다. 한 요청 안에서 여러 에이전트가
+ * 같은 예산을 나눠 쓸 때 사용한다. 생략하면 지금부터 전체 예산(240초)을 쓴다.
+ * 넘긴 값이 전체 예산을 넘어도 지금부터 240초까지로 제한한다.
+ *
  * 기본 모델이 재시도 후에도 일시 오류(429/5xx)로 실패하면 *_FALLBACK_MODEL로 처음부터 한 번 더 실행한다.
  * 단, 도구가 한 번이라도 실행됐다면 중복 실행(add_task, create_pr 등)을 막기 위해 대체 실행하지 않는다.
  */
 export async function runAgentLoop(
   agent: AgentId,
-  params: Omit<AgentRunParams, "model" | "deadline">,
+  params: Omit<AgentRunParams, "model" | "deadline"> & { deadline?: number },
 ): Promise<string> {
-  const deadline = Date.now() + RUN_BUDGET_MS;
+  const { deadline: requestedDeadline, ...rest } = params;
+  const maxDeadline = newRunDeadline();
+  const deadline =
+    requestedDeadline !== undefined && Number.isFinite(requestedDeadline)
+      ? Math.min(requestedDeadline, maxDeadline)
+      : maxDeadline;
   const primary = resolveModel(agent);
 
   let toolsRan = false;
   const executeTool: AgentRunParams["executeTool"] = (call) => {
     toolsRan = true;
-    return params.executeTool(call);
+    return rest.executeTool(call);
   };
-  const runParams = { ...params, executeTool, deadline };
+  const runParams = { ...rest, executeTool, deadline };
 
   try {
     return await dispatch(primary, runParams);

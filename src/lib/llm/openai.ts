@@ -1,3 +1,4 @@
+import { runInParallel } from "./parallel";
 import { fetchWithRetry } from "./retry";
 import {
   exhaustedMessage,
@@ -144,20 +145,25 @@ export async function runOpenAI({
       tool_calls: toolCalls,
     });
 
-    for (const call of toolCalls) {
+    // 한 라운드의 도구 호출은 동시에 실행하고, 결과는 호출 순서대로 돌려보낸다.
+    const outputs = await runInParallel(toolCalls, async (call) => {
       const input = parseArguments(call.function?.arguments);
-      const output = input
-        ? await executeTool({ id: call.id, name: call.function.name, input })
-        : {
-            content: "도구 인자를 JSON 객체로 해석하지 못했습니다.",
-            isError: true,
-          };
+      if (!input) {
+        return {
+          content: "도구 인자를 JSON 객체로 해석하지 못했습니다.",
+          isError: true,
+        };
+      }
+      return executeTool({ id: call.id, name: call.function.name, input });
+    });
+    toolCalls.forEach((call, index) => {
+      const output = outputs[index];
       messages.push({
         role: "tool",
         tool_call_id: call.id,
         // OpenAI 도구 결과에는 오류 플래그가 없어 본문 앞에 표시한다.
         content: output.isError ? `오류: ${output.content}` : output.content,
       });
-    }
+    });
   }
 }
