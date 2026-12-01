@@ -25,6 +25,28 @@ export type AgentId =
   | "hodu"
   | "uyu";
 
+/** 채팅방. general은 기존 통합 회의실이 이름만 바뀐 총괄방이다. */
+export const ROOMS = ["general", "dev"] as const;
+export type RoomId = (typeof ROOMS)[number];
+
+/** room을 지정하지 않은 요청과 기존 대화가 속하는 방 */
+export const DEFAULT_ROOM: RoomId = "general";
+
+export const ROOM_LABELS: Record<RoomId, string> = {
+  general: "총괄방",
+  dev: "개발방",
+};
+
+/** 태그가 없을 때 방에서 답하는 기본 에이전트 */
+export const ROOM_DEFAULT_AGENT: Record<RoomId, AgentId> = {
+  general: "mandu",
+  dev: "dev",
+};
+
+export function isRoomId(value: unknown): value is RoomId {
+  return typeof value === "string" && (ROOMS as readonly string[]).includes(value);
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;

@@ -1,6 +1,7 @@
 import {
   TASK_CATEGORIES,
   type AgentId,
+  type RoomId,
   type TaskCategory,
 } from "@/lib/chat";
 
@@ -10,6 +11,8 @@ export interface MessageRow {
   role: "user" | "assistant";
   agent: AgentId | null;
   content: string;
+  /** 채팅방. 마이그레이션 전에 저장된 행은 DB 기본값 'general'이다. */
+  room: RoomId;
   created_at?: string;
 }
 
@@ -110,10 +113,14 @@ export function supabaseMessages(init: RequestInitLike = {}): Promise<Response> 
   return supabaseRequest("messages", init);
 }
 
-/** created_at 오름차순으로 전체 대화를 조회한다. */
-export async function listMessages(): Promise<MessageRow[]> {
+/**
+ * created_at 오름차순으로 대화를 조회한다.
+ * room을 주면 해당 방만, 생략하면 모든 방을 돌려준다. (room은 RoomId 타입이라 쿼리스트링에 안전하다.)
+ */
+export async function listMessages(room?: RoomId): Promise<MessageRow[]> {
+  const roomFilter = room ? `&room=eq.${room}` : "";
   const response = await supabaseMessages({
-    query: "select=id,role,agent,content,created_at&order=created_at.asc,id.asc",
+    query: `select=id,role,agent,content,room,created_at${roomFilter}&order=created_at.asc,id.asc`,
   });
   return (await response.json()) as MessageRow[];
 }
@@ -126,7 +133,16 @@ export async function insertMessage(row: MessageRow): Promise<void> {
   });
 }
 
-/** 전체 대화를 삭제한다. PostgREST는 조건 없는 DELETE를 막으므로 id not null 조건을 건다. */
+/** 특정 방의 대화만 삭제한다. 다른 방의 대화는 건드리지 않는다. */
+export async function deleteRoomMessages(room: RoomId): Promise<void> {
+  await supabaseMessages({
+    method: "DELETE",
+    query: `room=eq.${room}`,
+    prefer: "return=minimal",
+  });
+}
+
+/** 모든 방의 대화를 삭제한다. PostgREST는 조건 없는 DELETE를 막으므로 id not null 조건을 건다. */
 export async function deleteAllMessages(): Promise<void> {
   await supabaseMessages({
     method: "DELETE",

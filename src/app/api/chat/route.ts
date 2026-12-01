@@ -17,14 +17,19 @@ import {
   type MemoryRow,
 } from "@/lib/supabase";
 import {
+  DEFAULT_ROOM,
   DEV_TAG,
   DUBU_TAG,
   HODU_TAG,
   KANU_TAG,
+  MANDU_TAG,
   MERRY_TAG,
+  ROOM_DEFAULT_AGENT,
   UYU_TAG,
+  isRoomId,
   type AgentId,
   type ChatMessage,
+  type RoomId,
 } from "@/lib/chat";
 
 export const maxDuration = 300;
@@ -147,9 +152,10 @@ async function loadMemories(): Promise<MemoryRow[]> {
   }
 }
 
-/** 메시지 시작 태그와 에이전트의 대응. 어떤 태그도 없으면 만두가 답한다. */
+/** 메시지 시작 태그와 에이전트의 대응. 태그가 없으면 방의 기본 에이전트가 답한다. */
 const TAG_AGENTS: ReadonlyArray<readonly [string, AgentId]> = [
   [DEV_TAG, "dev"],
+  [MANDU_TAG, "mandu"],
   [MERRY_TAG, "merry"],
   [KANU_TAG, "kanu"],
   [DUBU_TAG, "dubu"],
@@ -290,13 +296,20 @@ function parseMessages(body: unknown): ChatMessage[] | null {
     .map(({ role, content }) => ({ role, content }));
 }
 
-/** 마지막 사용자 메시지의 태그로 응답할 에이전트를 정한다. */
-function resolveAgent(lastMessage: string): AgentId {
+/** 요청 body의 room을 읽는다. 생략하면 총괄방(general), 잘못된 값이면 null. */
+function parseRoom(body: unknown): RoomId | null {
+  const room = (body as { room?: unknown } | null)?.room;
+  if (room === undefined) return DEFAULT_ROOM;
+  return isRoomId(room) ? room : null;
+}
+
+/** 마지막 사용자 메시지의 태그로 응답할 에이전트를 정한다. 태그가 없으면 방의 기본 에이전트가 답한다. */
+function resolveAgent(lastMessage: string, room: RoomId): AgentId {
   const text = lastMessage.trimStart();
   for (const [tag, agent] of TAG_AGENTS) {
     if (text.startsWith(tag)) return agent;
   }
-  return "mandu";
+  return ROOM_DEFAULT_AGENT[room];
 }
 
 /**
@@ -308,6 +321,7 @@ async function saveExchange(
   userCreatedAt: string,
   reply: string,
   agent: AgentId,
+  room: RoomId,
 ): Promise<void> {
   try {
     // 순서가 뒤바뀌지 않도록 사용자 메시지를 먼저 저장한다.
@@ -315,9 +329,10 @@ async function saveExchange(
       role: "user",
       agent: null,
       content: userContent,
+      room,
       created_at: userCreatedAt,
     });
-    await insertMessage({ role: "assistant", agent, content: reply });
+    await insertMessage({ role: "assistant", agent, content: reply, room });
   } catch (error) {
     console.error("[api/chat] 대화 저장 실패", error);
   }
@@ -424,13 +439,23 @@ export async function POST(request: Request) {
   }
 
   const receivedAt = new Date().toISOString();
-  const history = parseMessages(await request.json().catch(() => null));
+  const body = await request.json().catch(() => null);
+
+  const room = parseRoom(body);
+  if (!room) {
+    return Response.json(
+      { error: "room은 general 또는 dev여야 합니다." },
+      { status: 400 },
+    );
+  }
+
+  const history = parseMessages(body);
   if (!history) {
     return Response.json({ error: "잘못된 요청입니다." }, { status: 400 });
   }
 
   const userContent = history[history.length - 1].content;
-  const agent = resolveAgent(userContent);
+  const agent = resolveAgent(userContent, room);
   const prUrls: string[] = [];
 
   try {
@@ -438,15 +463,15 @@ export async function POST(request: Request) {
     let reply = await runAgent(history, agent, memories, prUrls);
     const missing = prUrls.filter((url) => !reply.includes(url));
     if (missing.length > 0) reply += `\n\nPR: ${missing.join("\n")}`;
-    await saveExchange(userContent, receivedAt, reply, agent);
-    return Response.json({ reply, agent });
+    await saveExchange(userContent, receivedAt, reply, agent, room);
+    return Response.json({ reply, agent, room });
   } catch (error) {
     console.error("[api/chat]", error);
     // PR을 만든 뒤 실패했다면 URL을 알려야 중복 PR을 만들지 않는다.
     if (prUrls.length > 0) {
       const reply = `PR은 생성됐지만 마무리 답변을 받지 못했어요.\n${prUrls.join("\n")}`;
-      await saveExchange(userContent, receivedAt, reply, agent);
-      return Response.json({ reply, agent });
+      await saveExchange(userContent, receivedAt, reply, agent, room);
+      return Response.json({ reply, agent, room });
     }
     const detail =
       error instanceof LlmApiError
