@@ -12,11 +12,15 @@ import {
 import BoardView from "@/components/BoardView";
 import Linkified from "@/components/Linkified";
 import {
+  DEFAULT_ROOM,
   DEV_TAG,
+  ROOM_DEFAULT_AGENT,
+  ROOM_LABELS,
   TAGS,
   kstDay,
   type AgentId,
   type ChatMessage,
+  type RoomId,
 } from "@/lib/chat";
 
 const AGENT_LABELS: Record<AgentId, string> = {
@@ -31,9 +35,18 @@ const AGENT_LABELS: Record<AgentId, string> = {
 
 type Tab = "chat" | "board";
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: "chat", label: "💬 회의실" },
-  { id: "board", label: "✅ 보드" },
+/** 상단 전환 버튼. room이 있으면 채팅 화면의 해당 방, 없으면 보드다. */
+interface NavItem {
+  key: string;
+  label: string;
+  tab: Tab;
+  room?: RoomId;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { key: "general", label: "🥟 총괄방", tab: "chat", room: "general" },
+  { key: "dev", label: "🧑‍💻 개발방", tab: "chat", room: "dev" },
+  { key: "board", label: "✅ 보드", tab: "board" },
 ];
 
 interface Entry extends ChatMessage {
@@ -72,6 +85,17 @@ function dayOf(createdAt: string | undefined): string | null {
   return Number.isNaN(date.getTime()) ? null : kstDay(date);
 }
 
+/**
+ * 이 메시지를 개발 에이전트(데브)가 처리할지 추정한다. 서버의 라우팅 규칙과 같다.
+ * #데브 태그가 있거나, 개발방에서 다른 태그 없이 보내면 데브가 답한다.
+ */
+function goesToDev(content: string, room: RoomId): boolean {
+  const text = content.trimStart();
+  if (text.startsWith(DEV_TAG)) return true;
+  const tagged = TAGS.some((tag) => text.startsWith(tag));
+  return !tagged && ROOM_DEFAULT_AGENT[room] === "dev";
+}
+
 const DAY_LABEL = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
   year: "numeric",
@@ -94,7 +118,9 @@ export default function ChatRoom({
   onUnauthorized: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("chat");
-  // 오늘(한국 시간) 대화. Claude에 보내는 대화 기록은 이 목록에서만 만든다.
+  // 현재 방. 대화 조회·전송·문맥은 모두 이 방 기준이다.
+  const [room, setRoom] = useState<RoomId>(DEFAULT_ROOM);
+  // 오늘(한국 시간) 대화. 모델에 보내는 대화 기록은 이 목록(현재 방)에서만 만든다.
   const [entries, setEntries] = useState<Entry[]>([]);
   // '이전 대화 보기'로 불러온 지난 대화. 화면에만 표시한다.
   const [olderEntries, setOlderEntries] = useState<Entry[]>([]);
@@ -114,24 +140,32 @@ export default function ChatRoom({
   const todayStart = useRef<string | null>(null);
   // 이전 대화를 위쪽에 붙일 때 보던 위치를 유지하기 위한 값
   const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
+  // 조회 요청의 순번. 방을 바꾸거나 다시 불러오면 올라가고, 이전 순번의 응답은 버린다.
+  const loadSeq = useRef(0);
 
   /**
-   * 오늘 대화를 불러온다.
+   * 현재 방의 오늘 대화를 불러온다.
    * silent면 실패해도 현재 화면을 유지한다(자정 경과로 다시 불러오는 경우).
    */
   const loadToday = useCallback(
     async (isCancelled: () => boolean, silent: boolean) => {
+      const seq = ++loadSeq.current;
+      // 취소됐거나, 더 최신 조회(방 전환 등)가 시작됐으면 결과를 버린다.
+      const stale = () => isCancelled() || seq !== loadSeq.current;
       try {
-        const response = await fetch("/api/messages", { cache: "no-store" });
+        const response = await fetch(
+          `/api/messages?room=${encodeURIComponent(room)}`,
+          { cache: "no-store" },
+        );
         if (response.status === 401) {
-          if (!isCancelled()) onUnauthorized();
+          if (!stale()) onUnauthorized();
           return;
         }
         const data = await response.json().catch(() => null);
         if (!response.ok || !Array.isArray(data?.messages)) {
           throw new Error(data?.error ?? `HTTP ${response.status}`);
         }
-        if (isCancelled()) return;
+        if (stale()) return;
 
         const saved = parseRows(data.messages);
         nextId.current = saved.length;
@@ -144,7 +178,7 @@ export default function ChatRoom({
         setOlderError(null);
         setHasMore(data.hasMore === true && todayStart.current !== null);
       } catch {
-        if (isCancelled() || silent) return;
+        if (stale() || silent) return;
         nextId.current = 1;
         setEntries([
           {
@@ -156,13 +190,13 @@ export default function ChatRoom({
           },
         ]);
       } finally {
-        if (!isCancelled()) setLoaded(true);
+        if (!stale()) setLoaded(true);
       }
     },
-    [onUnauthorized],
+    [onUnauthorized, room],
   );
 
-  // 마운트 시 오늘 대화를 불러온다.
+  // 마운트할 때와 방이 바뀔 때 해당 방의 오늘 대화를 불러온다.
   useEffect(() => {
     let cancelled = false;
     loadToday(() => cancelled, false);
@@ -185,7 +219,7 @@ export default function ChatRoom({
     return () => document.removeEventListener("visibilitychange", checkNewDay);
   }, [pending, loaded, loadToday]);
 
-  // 숨겨진(display: none) 상태에서는 스크롤 위치가 초기화되므로, 회의실로 돌아올 때도 맨 아래로 맞춘다.
+  // 숨겨진(display: none) 상태에서는 스크롤 위치가 초기화되므로, 채팅 화면으로 돌아올 때도 맨 아래로 맞춘다.
   // 이전 대화를 위쪽에 붙일 때(olderEntries 변경)는 맨 아래로 내리지 않는다.
   useEffect(() => {
     if (tab === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
@@ -200,16 +234,41 @@ export default function ChatRoom({
     scrollAnchor.current = null;
   }, [olderEntries]);
 
+  /** 방을 바꾼다. 이전 방의 화면 상태를 비우고, 새 방의 대화는 loadToday가 불러온다. */
+  function switchRoom(next: RoomId) {
+    // 응답 대기 중에 방을 바꾸면 응답이 다른 방 화면에 붙으므로 막는다.
+    if (next === room || pending) return;
+    // 진행 중이던 이전 방의 조회 결과는 버린다.
+    loadSeq.current += 1;
+    scrollAnchor.current = null;
+    nextId.current = 0;
+    loadedDay.current = null;
+    todayStart.current = null;
+    setRoom(next);
+    setLoaded(false);
+    setEntries([]);
+    setOlderEntries([]);
+    setHasMore(false);
+    setLoadingOlder(false);
+    setOlderError(null);
+  }
+
+  function selectNav(item: NavItem) {
+    if (item.room) switchRoom(item.room);
+    setTab(item.tab);
+  }
+
   async function loadOlder() {
     if (loadingOlder || !hasMore) return;
     const cursor = olderEntries[0]?.createdAt ?? todayStart.current;
     if (!cursor) return;
 
+    const seq = loadSeq.current;
     setLoadingOlder(true);
     setOlderError(null);
     try {
       const response = await fetch(
-        `/api/messages?before=${encodeURIComponent(cursor)}`,
+        `/api/messages?room=${encodeURIComponent(room)}&before=${encodeURIComponent(cursor)}`,
         { cache: "no-store" },
       );
       if (response.status === 401) return onUnauthorized();
@@ -217,6 +276,8 @@ export default function ChatRoom({
       if (!response.ok || !Array.isArray(data?.messages)) {
         throw new Error(data?.error ?? `HTTP ${response.status}`);
       }
+      // 기다리는 사이 방이 바뀌었거나 다시 불러왔다면 결과를 버린다.
+      if (seq !== loadSeq.current) return;
 
       const older = parseRows(data.messages);
       const main = mainRef.current;
@@ -227,9 +288,11 @@ export default function ChatRoom({
       // 다음 커서로 쓸 created_at이 없으면 더 불러올 수 없다.
       setHasMore(data.hasMore === true && older[0]?.createdAt !== undefined);
     } catch {
-      setOlderError("이전 대화를 불러오지 못했어요. 다시 시도해 주세요.");
+      if (seq === loadSeq.current) {
+        setOlderError("이전 대화를 불러오지 못했어요. 다시 시도해 주세요.");
+      }
     } finally {
-      setLoadingOlder(false);
+      if (seq === loadSeq.current) setLoadingOlder(false);
     }
   }
 
@@ -248,6 +311,7 @@ export default function ChatRoom({
     if (!content || pending || !loaded) return;
 
     const userEntry: Entry = { id: nextId.current++, role: "user", content };
+    // 문맥은 현재 방에서 불러온 오늘 대화만 보낸다.
     const history = [...entries.filter((e) => !e.failed), userEntry].map(
       ({ role, content }) => ({ role, content }),
     );
@@ -272,7 +336,7 @@ export default function ChatRoom({
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({ room, messages: history }),
       });
       if (response.status === 401) return onUnauthorized();
 
@@ -293,7 +357,7 @@ export default function ChatRoom({
     } catch {
       // 연결만 끊기고 서버 작업은 끝났을 수 있다.
       fail(
-        content.startsWith(DEV_TAG)
+        goesToDev(content, room)
           ? "연결이 끊겼습니다. PR이 이미 생성됐을 수 있으니 GitHub를 먼저 확인해 주세요."
           : "네트워크 연결을 확인해 주세요.",
       );
@@ -366,8 +430,9 @@ export default function ChatRoom({
     return items;
   }
 
-  // 회의실 UI는 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
+  // 채팅 UI는 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
   const chatHidden = tab !== "chat" ? "hidden" : "";
+  const defaultAgentLabel = AGENT_LABELS[ROOM_DEFAULT_AGENT[room]];
 
   return (
     <div className="mx-auto flex h-dvh max-w-2xl flex-col">
@@ -375,7 +440,9 @@ export default function ChatRoom({
         <div className="px-4 py-3 text-center">
           <h1 className="text-base font-bold">🥟 만두 오피스 v1</h1>
           <p className="text-xs text-muted">
-            {tab === "chat" ? "통합 회의실" : "통합 할 일 보드"}
+            {tab === "chat"
+              ? `${ROOM_LABELS[room]} · 기본 ${defaultAgentLabel}`
+              : "통합 할 일 보드"}
           </p>
         </div>
       </header>
@@ -383,24 +450,29 @@ export default function ChatRoom({
       <nav className="shrink-0 border-b border-border px-4 py-2" aria-label="화면 전환">
         <div
           role="tablist"
-          className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-background p-1"
+          className="grid grid-cols-3 gap-1 rounded-xl border border-border bg-background p-1"
         >
-          {TABS.map(({ id, label }) => {
-            const active = tab === id;
+          {NAV_ITEMS.map((item) => {
+            const active =
+              item.tab === tab && (item.room === undefined || item.room === room);
+            // 응답을 기다리는 동안에는 다른 방으로 바꿀 수 없다.
+            const disabled =
+              item.room !== undefined && item.room !== room && pending;
             return (
               <button
-                key={id}
+                key={item.key}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setTab(id)}
-                className={`h-10 rounded-lg text-sm active:opacity-60 ${
+                disabled={disabled}
+                onClick={() => selectNav(item)}
+                className={`h-10 rounded-lg text-sm active:opacity-60 disabled:opacity-40 ${
                   active
                     ? "bg-accent font-semibold text-white"
                     : "text-muted"
                 }`}
               >
-                {label}
+                {item.label}
               </button>
             );
           })}
@@ -441,9 +513,20 @@ export default function ChatRoom({
         )}
         {loaded && entries.length === 0 && olderEntries.length === 0 && (
           <p className="mt-16 text-center text-sm leading-6 text-muted">
-            무엇을 도와드릴까요?
-            <br />
-            개발 작업은 {DEV_TAG} 태그를 붙여 주세요.
+            {room === "dev" ? (
+              <>
+                개발방이에요. 태그 없이 보내면 {defaultAgentLabel}가 답해요.
+                <br />
+                다른 에이전트는 아래 태그로 불러 주세요.
+              </>
+            ) : (
+              <>
+                무엇을 도와드릴까요?
+                <br />
+                태그 없이 보내면 {defaultAgentLabel}이 답하고, 개발 작업은{" "}
+                {ROOM_LABELS.dev}이나 {DEV_TAG} 태그를 이용해 주세요.
+              </>
+            )}
           </p>
         )}
         <ul className="flex flex-col gap-3" aria-live="polite">
@@ -484,7 +567,7 @@ export default function ChatRoom({
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={handleKeyDown}
             rows={1}
-            placeholder="메시지 입력"
+            placeholder={`${defaultAgentLabel}에게 메시지 입력`}
             aria-label="메시지 입력"
             className="field-sizing-content max-h-32 min-h-11 flex-1 resize-none rounded-2xl border border-border bg-surface px-4 py-2.5 text-base leading-6 outline-none focus:border-accent"
           />
