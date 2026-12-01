@@ -1,7 +1,7 @@
-import { kstDay } from "@/lib/chat";
+import { kstDay, type RoomId } from "@/lib/chat";
 import { supabaseMessages, type MessageRow } from "@/lib/supabase";
 
-const COLUMNS = "id,role,agent,content,created_at";
+const COLUMNS = "id,role,agent,content,room,created_at";
 
 /** 오늘 화면에 불러오는 최대 개수. 넘으면 오늘 중 오래된 쪽이 잘린다. */
 export const TODAY_MESSAGE_LIMIT = 500;
@@ -40,18 +40,18 @@ export interface TodayMessages {
   todayStart: string;
 }
 
-/** 한국 시간 오늘 0시 이후의 대화를 created_at 오름차순으로 조회한다. */
-export async function listTodayMessages(): Promise<TodayMessages> {
+/** 한국 시간 오늘 0시 이후의 해당 방 대화를 created_at 오름차순으로 조회한다. */
+export async function listTodayMessages(room: RoomId): Promise<TodayMessages> {
   const { day, startIso } = kstTodayRange();
   const cursor = encodeURIComponent(startIso);
 
   const [rows, older] = await Promise.all([
     // 최신 N개를 가져온 뒤 뒤집는다. 상한을 넘겨도 최신 대화가 잘리지 않게 하기 위해서다.
     fetchRows<MessageRow>(
-      `select=${COLUMNS}&created_at=gte.${cursor}&order=created_at.desc,id.desc&limit=${TODAY_MESSAGE_LIMIT}`,
+      `select=${COLUMNS}&room=eq.${room}&created_at=gte.${cursor}&order=created_at.desc,id.desc&limit=${TODAY_MESSAGE_LIMIT}`,
     ),
     fetchRows<{ id: unknown }>(
-      `select=id&created_at=lt.${cursor}&limit=1`,
+      `select=id&room=eq.${room}&created_at=lt.${cursor}&limit=1`,
     ),
   ]);
 
@@ -63,14 +63,15 @@ export async function listTodayMessages(): Promise<TodayMessages> {
   };
 }
 
-/** before(포함하지 않음) 이전 대화를 최신 쪽부터 OLDER_PAGE_SIZE개 조회한다. 반환은 오름차순. */
+/** before(포함하지 않음) 이전의 해당 방 대화를 최신 쪽부터 OLDER_PAGE_SIZE개 조회한다. 반환은 오름차순. */
 export async function listMessagesBefore(
   before: string,
+  room: RoomId,
 ): Promise<{ messages: MessageRow[]; hasMore: boolean }> {
   const cursor = encodeURIComponent(before);
   // 한 개 더 가져와서 더 있는지 판단한다.
   const rows = await fetchRows<MessageRow>(
-    `select=${COLUMNS}&created_at=lt.${cursor}&order=created_at.desc,id.desc&limit=${OLDER_PAGE_SIZE + 1}`,
+    `select=${COLUMNS}&room=eq.${room}&created_at=lt.${cursor}&order=created_at.desc,id.desc&limit=${OLDER_PAGE_SIZE + 1}`,
   );
   return {
     messages: rows.slice(0, OLDER_PAGE_SIZE).reverse(),
