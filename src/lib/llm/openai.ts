@@ -1,6 +1,6 @@
+import { fetchWithRetry } from "./retry";
 import {
   exhaustedMessage,
-  LlmApiError,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
   type AgentRunParams,
@@ -35,24 +35,36 @@ interface OpenAIResponse {
   }>;
 }
 
-async function callOpenAI(body: Record<string, unknown>): Promise<OpenAIResponse> {
+/**
+ * Chat Completions는 일부 모델(예: gpt-6-luna)에서 함수 도구와 reasoning_effort를 함께 쓰면 400을 반환한다.
+ * 기본은 "none"으로 보낸다. OPENAI_REASONING_EFFORT로 바꿀 수 있고, "omit"이면 파라미터를 보내지 않는다.
+ * (reasoning_effort를 지원하지 않는 모델로 바꿀 때 "omit"을 쓴다)
+ */
+function reasoningEffortParam(): { reasoning_effort?: string } {
+  const raw = process.env.OPENAI_REASONING_EFFORT?.trim();
+  if (raw?.toLowerCase() === "omit") return {};
+  return { reasoning_effort: raw || "none" };
+}
+
+async function callOpenAI(
+  body: Record<string, unknown>,
+  deadline: number,
+): Promise<OpenAIResponse> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new Error("OPENAI_API_KEY가 설정되지 않았습니다.");
 
-  const response = await fetch(API_URL, {
-    method: "POST",
+  const response = await fetchWithRetry({
+    provider: "OpenAI",
+    tag: "openai",
+    url: API_URL,
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    deadline,
+    timeoutMs: REQUEST_TIMEOUT_MS,
   });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    console.error("[llm/openai]", response.status, detail.slice(0, 500));
-    throw new LlmApiError("OpenAI", response.status);
-  }
   return (await response.json()) as OpenAIResponse;
 }
 
@@ -76,6 +88,7 @@ export async function runOpenAI({
   tools,
   maxRounds,
   executeTool,
+  deadline,
 }: AgentRunParams): Promise<string> {
   const messages: OpenAIMessage[] = [
     { role: "system", content: system },
@@ -93,15 +106,19 @@ export async function runOpenAI({
   // 도구 실행은 최대 maxRounds번, 마지막 한 번은 최종 답변용 호출이다.
   for (let round = 0; ; round++) {
     const toolsExhausted = round === maxRounds;
-    const data = await callOpenAI({
-      model,
-      messages,
-      max_completion_tokens: MAX_TOKENS,
-      ...(openaiTools.length > 0 && {
-        tools: openaiTools,
-        tool_choice: toolsExhausted ? "none" : "auto",
-      }),
-    });
+    const data = await callOpenAI(
+      {
+        model,
+        messages,
+        max_completion_tokens: MAX_TOKENS,
+        ...(openaiTools.length > 0 && {
+          tools: openaiTools,
+          tool_choice: toolsExhausted ? "none" : "auto",
+          ...reasoningEffortParam(),
+        }),
+      },
+      deadline,
+    );
 
     const choice = data.choices?.[0];
     if (!choice) throw new Error("OpenAI 응답에 choices가 없습니다.");
