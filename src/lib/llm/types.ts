@@ -32,6 +32,8 @@ export interface AgentRunParams {
   /** 도구 실행 최대 횟수. 마지막 한 번은 도구 없이 최종 답변만 받는다. */
   maxRounds: number;
   executeTool: (call: ToolCall) => Promise<ToolOutput>;
+  /** 이 시각(epoch ms) 이후에는 재시도하지 않는다. runAgentLoop가 정한다. */
+  deadline: number;
 }
 
 /** provider API가 오류 응답을 돌려줬을 때 던진다. 응답 본문은 로그에만 남기고 여기에는 담지 않는다. */
@@ -45,6 +47,13 @@ export class LlmApiError extends Error {
     this.provider = provider;
     this.status = status;
   }
+}
+
+/** 같은 요청을 다시 보내면 성공할 수 있는 일시적 오류 상태 코드 (529는 Anthropic 과부하) */
+const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 500, 502, 503, 504, 529]);
+
+export function isRetryableStatus(status: number | undefined): boolean {
+  return status !== undefined && RETRYABLE_STATUSES.has(status);
 }
 
 export const TRUNCATED_NOTICE =

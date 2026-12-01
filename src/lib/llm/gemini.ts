@@ -1,6 +1,6 @@
+import { fetchWithRetry } from "./retry";
 import {
   exhaustedMessage,
-  LlmApiError,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
   type AgentRunParams,
@@ -45,25 +45,24 @@ interface GeminiResponse {
 async function callGemini(
   model: string,
   body: Record<string, unknown>,
+  deadline: number,
 ): Promise<GeminiResponse> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error("GEMINI_API_KEY가 설정되지 않았습니다.");
 
   const modelPath = encodeURIComponent(model.replace(/^models\//, ""));
-  const response = await fetch(`${API_BASE}/${modelPath}:generateContent`, {
-    method: "POST",
+  const response = await fetchWithRetry({
+    provider: "Gemini",
+    tag: "gemini",
+    url: `${API_BASE}/${modelPath}:generateContent`,
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": apiKey,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    deadline,
+    timeoutMs: REQUEST_TIMEOUT_MS,
   });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    console.error("[llm/gemini]", response.status, detail.slice(0, 500));
-    throw new LlmApiError("Gemini", response.status);
-  }
   return (await response.json()) as GeminiResponse;
 }
 
@@ -74,6 +73,7 @@ export async function runGemini({
   tools,
   maxRounds,
   executeTool,
+  deadline,
 }: AgentRunParams): Promise<string> {
   const contents: GeminiContent[] = history.map(({ role, content }) => ({
     role: role === "assistant" ? "model" : "user",
@@ -88,17 +88,21 @@ export async function runGemini({
   // 도구 실행은 최대 maxRounds번, 마지막 한 번은 최종 답변용 호출이다.
   for (let round = 0; ; round++) {
     const toolsExhausted = round === maxRounds;
-    const data = await callGemini(model, {
-      systemInstruction: { parts: [{ text: system }] },
-      contents,
-      generationConfig: { maxOutputTokens: MAX_TOKENS },
-      ...(functionDeclarations.length > 0 && {
-        tools: [{ functionDeclarations }],
-        toolConfig: {
-          functionCallingConfig: { mode: toolsExhausted ? "NONE" : "AUTO" },
-        },
-      }),
-    });
+    const data = await callGemini(
+      model,
+      {
+        systemInstruction: { parts: [{ text: system }] },
+        contents,
+        generationConfig: { maxOutputTokens: MAX_TOKENS },
+        ...(functionDeclarations.length > 0 && {
+          tools: [{ functionDeclarations }],
+          toolConfig: {
+            functionCallingConfig: { mode: toolsExhausted ? "NONE" : "AUTO" },
+          },
+        }),
+      },
+      deadline,
+    );
 
     const candidate = data.candidates?.[0];
     if (!candidate) {
