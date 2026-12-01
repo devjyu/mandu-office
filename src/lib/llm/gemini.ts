@@ -1,3 +1,4 @@
+import { runInParallel } from "./parallel";
 import { fetchWithRetry } from "./retry";
 import {
   exhaustedMessage,
@@ -134,15 +135,19 @@ export async function runGemini({
     // 모델 응답을 그대로 이어 붙여 thought signature 같은 부가 필드를 보존한다.
     contents.push({ role: "model", parts });
 
-    const responseParts: GeminiPart[] = [];
-    for (const part of calls) {
+    // 한 라운드의 도구 호출은 동시에 실행하고, 결과는 호출 순서대로 돌려보낸다.
+    const outputs = await runInParallel(calls, (part, index) => {
       const call = part.functionCall!;
-      const output = await executeTool({
-        id: call.id ?? `${call.name}-${round}`,
+      return executeTool({
+        id: call.id ?? `${call.name}-${round}-${index}`,
         name: call.name,
         input: call.args ?? {},
       });
-      responseParts.push({
+    });
+    const responseParts: GeminiPart[] = calls.map((part, index) => {
+      const call = part.functionCall!;
+      const output = outputs[index];
+      return {
         functionResponse: {
           ...(call.id && { id: call.id }),
           name: call.name,
@@ -150,8 +155,8 @@ export async function runGemini({
             ? { error: output.content }
             : { output: output.content },
         },
-      });
-    }
+      };
+    });
     contents.push({ role: "user", parts: responseParts });
   }
 }
