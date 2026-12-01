@@ -1,0 +1,153 @@
+import {
+  exhaustedMessage,
+  LlmApiError,
+  REFUSED_MESSAGE,
+  TRUNCATED_NOTICE,
+  type AgentRunParams,
+} from "./types";
+
+const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+// 모델별 출력 한도를 넘으면 요청이 거절될 수 있어 보수적으로 잡는다.
+const MAX_TOKENS = 8_192;
+const REQUEST_TIMEOUT_MS = 120_000;
+
+/** 안전 정책 등으로 응답이 막힌 종료 사유 */
+const BLOCKED_FINISH_REASONS: ReadonlySet<string> = new Set([
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
+]);
+
+// 모델이 돌려준 part를 그대로 다시 보내야 하므로(예: thought signature) 알 수 없는 필드를 허용한다.
+interface GeminiPart {
+  text?: string;
+  thought?: boolean;
+  functionCall?: { id?: string; name: string; args?: Record<string, unknown> };
+  [key: string]: unknown;
+}
+
+interface GeminiContent {
+  role: "user" | "model";
+  parts: GeminiPart[];
+}
+
+interface GeminiResponse {
+  candidates?: Array<{
+    content?: { role?: string; parts?: GeminiPart[] };
+    finishReason?: string;
+  }>;
+  promptFeedback?: { blockReason?: string };
+}
+
+async function callGemini(
+  model: string,
+  body: Record<string, unknown>,
+): Promise<GeminiResponse> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error("GEMINI_API_KEY가 설정되지 않았습니다.");
+
+  const modelPath = encodeURIComponent(model.replace(/^models\//, ""));
+  const response = await fetch(`${API_BASE}/${modelPath}:generateContent`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    console.error("[llm/gemini]", response.status, detail.slice(0, 500));
+    throw new LlmApiError("Gemini", response.status);
+  }
+  return (await response.json()) as GeminiResponse;
+}
+
+export async function runGemini({
+  model,
+  system,
+  history,
+  tools,
+  maxRounds,
+  executeTool,
+}: AgentRunParams): Promise<string> {
+  const contents: GeminiContent[] = history.map(({ role, content }) => ({
+    role: role === "assistant" ? "model" : "user",
+    parts: [{ text: content }],
+  }));
+  const functionDeclarations = tools.map(({ name, description, parameters }) => ({
+    name,
+    description,
+    parameters,
+  }));
+
+  // 도구 실행은 최대 maxRounds번, 마지막 한 번은 최종 답변용 호출이다.
+  for (let round = 0; ; round++) {
+    const toolsExhausted = round === maxRounds;
+    const data = await callGemini(model, {
+      systemInstruction: { parts: [{ text: system }] },
+      contents,
+      generationConfig: { maxOutputTokens: MAX_TOKENS },
+      ...(functionDeclarations.length > 0 && {
+        tools: [{ functionDeclarations }],
+        toolConfig: {
+          functionCallingConfig: { mode: toolsExhausted ? "NONE" : "AUTO" },
+        },
+      }),
+    });
+
+    const candidate = data.candidates?.[0];
+    if (!candidate) {
+      if (data.promptFeedback?.blockReason) return REFUSED_MESSAGE;
+      throw new Error("Gemini 응답에 candidates가 없습니다.");
+    }
+    const parts = candidate.content?.parts ?? [];
+    const text = parts
+      .filter((part) => typeof part.text === "string" && !part.thought)
+      .map((part) => part.text)
+      .join("")
+      .trim();
+    const finishReason = candidate.finishReason ?? "";
+
+    // 잘리거나 막힌 응답의 도구 호출은 입력이 불완전할 수 있어 실행하지 않는다.
+    if (finishReason === "MAX_TOKENS") {
+      return `${text}\n\n${TRUNCATED_NOTICE}`.trim();
+    }
+    if (BLOCKED_FINISH_REASONS.has(finishReason)) return REFUSED_MESSAGE;
+    if (finishReason === "MALFORMED_FUNCTION_CALL") {
+      throw new Error("Gemini가 잘못된 형식의 도구 호출을 만들었습니다.");
+    }
+
+    const calls = parts.filter((part) => part.functionCall);
+    if (calls.length === 0 || toolsExhausted) {
+      return text || exhaustedMessage(maxRounds);
+    }
+
+    // 모델 응답을 그대로 이어 붙여 thought signature 같은 부가 필드를 보존한다.
+    contents.push({ role: "model", parts });
+
+    const responseParts: GeminiPart[] = [];
+    for (const part of calls) {
+      const call = part.functionCall!;
+      const output = await executeTool({
+        id: call.id ?? `${call.name}-${round}`,
+        name: call.name,
+        input: call.args ?? {},
+      });
+      responseParts.push({
+        functionResponse: {
+          ...(call.id && { id: call.id }),
+          name: call.name,
+          response: output.isError
+            ? { error: output.content }
+            : { output: output.content },
+        },
+      });
+    }
+    contents.push({ role: "user", parts: responseParts });
+  }
+}
