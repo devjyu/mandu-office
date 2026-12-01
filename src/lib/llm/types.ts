@@ -1,0 +1,57 @@
+import type { ChatMessage } from "@/lib/chat";
+
+export type Provider = "claude" | "openai" | "gemini";
+
+/** provider 공통 도구 정의. 각 어댑터가 자기 형식으로 변환한다. */
+export interface ToolDef {
+  name: string;
+  description: string;
+  parameters: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+export interface ToolOutput {
+  content: string;
+  isError?: boolean;
+}
+
+export interface AgentRunParams {
+  model: string;
+  system: string;
+  history: ChatMessage[];
+  tools: ToolDef[];
+  /** 도구 실행 최대 횟수. 마지막 한 번은 도구 없이 최종 답변만 받는다. */
+  maxRounds: number;
+  executeTool: (call: ToolCall) => Promise<ToolOutput>;
+}
+
+/** provider API가 오류 응답을 돌려줬을 때 던진다. 응답 본문은 로그에만 남기고 여기에는 담지 않는다. */
+export class LlmApiError extends Error {
+  readonly provider: string;
+  readonly status?: number;
+
+  constructor(provider: string, status?: number) {
+    super(`${provider} API 오류 (${status ?? "연결 실패"})`);
+    this.name = "LlmApiError";
+    this.provider = provider;
+    this.status = status;
+  }
+}
+
+export const TRUNCATED_NOTICE =
+  "(응답이 길이 제한에 걸려 중단됐어요. 요청을 더 작게 나눠 주세요.)";
+
+export const REFUSED_MESSAGE = "이 요청에는 답변할 수 없어요.";
+
+export function exhaustedMessage(maxRounds: number): string {
+  return `도구 실행 한도(${maxRounds}회) 안에 작업을 마치지 못했어요. 요청을 더 작게 나눠 주세요.`;
+}

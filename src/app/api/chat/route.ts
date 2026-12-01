@@ -1,6 +1,12 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { isAuthenticated } from "@/lib/auth";
 import { createPr, listFiles, readFile, type CreatePrInput } from "@/lib/github";
+import {
+  LlmApiError,
+  runAgentLoop,
+  type ToolCall,
+  type ToolDef,
+  type ToolOutput,
+} from "@/lib/llm";
 import {
   addMemory,
   addTask,
@@ -24,8 +30,7 @@ import {
 export const maxDuration = 300;
 
 const MAX_TOOL_ROUNDS = 5;
-const MAX_TOKENS = 32_000;
-// 비용·속도 최적화를 위해 Claude API에는 최근 20개 메시지만 전달한다.
+// 비용·속도 최적화를 위해 모델 API에는 최근 20개 메시지만 전달한다.
 const MAX_HISTORY = 20;
 const MAX_MESSAGE_LENGTH = 20_000;
 const MAX_MEMORY_CATEGORY_LENGTH = 50;
@@ -152,12 +157,12 @@ const TAG_AGENTS: ReadonlyArray<readonly [string, AgentId]> = [
   [UYU_TAG, "uyu"],
 ];
 
-const MEMORY_TOOLS: Anthropic.Tool[] = [
+const MEMORY_TOOLS: ToolDef[] = [
   {
     name: "save_memory",
     description:
       "사용자의 공용 기억(모든 에이전트가 공유)을 Supabase에 저장한다. 사용자가 '기억해 줘', '메모리에 저장해 줘'처럼 특정 정보나 결정의 저장을 요청했을 때만 호출한다.",
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         category: {
@@ -174,12 +179,12 @@ const MEMORY_TOOLS: Anthropic.Tool[] = [
   },
 ];
 
-const TASK_TOOLS: Anthropic.Tool[] = [
+const TASK_TOOLS: ToolDef[] = [
   {
     name: "add_task",
     description:
       "통합 할 일 보드(Supabase tasks 테이블)에 새 할 일을 등록한다. 사용자가 '보드에 추가해 줘', '할 일로 등록해 줘'처럼 할 일이나 일정의 등록을 요청했을 때만 호출한다.",
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         category: {
@@ -202,11 +207,11 @@ const TASK_TOOLS: Anthropic.Tool[] = [
   },
 ];
 
-const DEV_TOOLS: Anthropic.Tool[] = [
+const DEV_TOOLS: ToolDef[] = [
   {
     name: "list_files",
     description: "GitHub 저장소 main 브랜치의 파일 경로 목록을 조회한다.",
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         prefix: {
@@ -219,7 +224,7 @@ const DEV_TOOLS: Anthropic.Tool[] = [
   {
     name: "read_file",
     description: "main 브랜치에 있는 특정 텍스트 파일의 전체 내용을 읽는다.",
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "저장소 루트 기준 파일 경로" },
@@ -231,7 +236,7 @@ const DEV_TOOLS: Anthropic.Tool[] = [
     name: "create_pr",
     description:
       "main에서 dev/ 브랜치를 만들고 파일들을 하나의 커밋으로 반영한 뒤 Pull Request를 생성해 URL을 반환한다. 파일 삭제는 지원하지 않는다.",
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         branch: {
@@ -260,7 +265,7 @@ const DEV_TOOLS: Anthropic.Tool[] = [
 ];
 
 /** save_memory와 add_task는 모든 에이전트가, GitHub 도구는 데브만 사용한다. */
-function toolsFor(agent: AgentId): Anthropic.Tool[] {
+function toolsFor(agent: AgentId): ToolDef[] {
   const shared = [...MEMORY_TOOLS, ...TASK_TOOLS];
   return agent === "dev" ? [...DEV_TOOLS, ...shared] : shared;
 }
@@ -351,17 +356,17 @@ async function createTask(input: Record<string, unknown>): Promise<string> {
 }
 
 async function runTool(
-  block: Anthropic.ToolUseBlock,
+  call: ToolCall,
   prUrls: string[],
   allowedTools: ReadonlySet<string>,
-): Promise<Anthropic.ToolResultBlockParam> {
+): Promise<ToolOutput> {
   try {
-    if (!allowedTools.has(block.name)) {
-      throw new Error(`알 수 없는 도구입니다: ${block.name}`);
+    if (!allowedTools.has(call.name)) {
+      throw new Error(`알 수 없는 도구입니다: ${call.name}`);
     }
-    const input = (block.input ?? {}) as Record<string, unknown>;
+    const input = call.input;
     let content: string;
-    switch (block.name) {
+    switch (call.name) {
       case "list_files":
         content = await listFiles(
           typeof input.prefix === "string" ? input.prefix : "",
@@ -383,15 +388,13 @@ async function runTool(
         content = await createTask(input);
         break;
       default:
-        throw new Error(`알 수 없는 도구입니다: ${block.name}`);
+        throw new Error(`알 수 없는 도구입니다: ${call.name}`);
     }
-    return { type: "tool_result", tool_use_id: block.id, content: content || "(빈 파일)" };
+    return { content: content || "(빈 파일)" };
   } catch (error) {
     return {
-      type: "tool_result",
-      tool_use_id: block.id,
       content: error instanceof Error ? error.message : "도구 실행에 실패했습니다.",
-      is_error: true,
+      isError: true,
     };
   }
 }
@@ -402,58 +405,17 @@ async function runAgent(
   memories: MemoryRow[],
   prUrls: string[],
 ): Promise<string> {
-  const client = new Anthropic();
-  const messages: Anthropic.MessageParam[] = [...history];
-  const system = buildSystemPrompt(agent, memories);
   const tools = toolsFor(agent);
   const allowedTools = new Set(tools.map((tool) => tool.name));
 
-  // 도구 실행은 최대 MAX_TOOL_ROUNDS번, 마지막 한 번은 최종 답변용 호출이다.
-  for (let round = 0; ; round++) {
-    const toolsExhausted = round === MAX_TOOL_ROUNDS;
-    // 파일 전체를 담는 create_pr는 출력이 길 수 있어 스트리밍으로 받는다.
-    const response = await client.messages
-      .stream({
-        model: process.env.CLAUDE_MODEL || "claude-sonnet-4-20250514",
-        max_tokens: MAX_TOKENS,
-        system,
-        messages,
-        tools,
-        ...(toolsExhausted && { tool_choice: { type: "none" as const } }),
-      })
-      .finalMessage();
-
-    const text = response.content
-      .filter((block): block is Anthropic.TextBlock => block.type === "text")
-      .map((block) => block.text)
-      .join("\n")
-      .trim();
-
-    // 잘리거나 거절된 응답의 도구 호출은 입력이 불완전할 수 있어 실행하지 않는다.
-    if (response.stop_reason === "max_tokens") {
-      return `${text}\n\n(응답이 길이 제한에 걸려 중단됐어요. 요청을 더 작게 나눠 주세요.)`.trim();
-    }
-    if (String(response.stop_reason) === "refusal") {
-      return "이 요청에는 답변할 수 없어요.";
-    }
-    if (response.stop_reason !== "tool_use" || toolsExhausted) {
-      return (
-        text ||
-        `도구 실행 한도(${MAX_TOOL_ROUNDS}회) 안에 작업을 마치지 못했어요. 요청을 더 작게 나눠 주세요.`
-      );
-    }
-
-    // 모델에 따라 thinking 블록이 포함되므로 content를 그대로 돌려보낸다.
-    messages.push({ role: "assistant", content: response.content });
-
-    const results: Anthropic.ToolResultBlockParam[] = [];
-    for (const block of response.content) {
-      if (block.type === "tool_use") {
-        results.push(await runTool(block, prUrls, allowedTools));
-      }
-    }
-    messages.push({ role: "user", content: results });
-  }
+  // 에이전트별로 지정된 provider(Claude / OpenAI / Gemini)가 도구 호출 루프를 돌린다.
+  return runAgentLoop(agent, {
+    system: buildSystemPrompt(agent, memories),
+    history,
+    tools,
+    maxRounds: MAX_TOOL_ROUNDS,
+    executeTool: (call) => runTool(call, prUrls, allowedTools),
+  });
 }
 
 export async function POST(request: Request) {
@@ -487,8 +449,8 @@ export async function POST(request: Request) {
       return Response.json({ reply, agent });
     }
     const detail =
-      error instanceof Anthropic.APIError
-        ? `Claude API 오류 (${error.status ?? "연결 실패"}). 서버 로그를 확인해 주세요.`
+      error instanceof LlmApiError
+        ? `${error.message}. 서버 로그를 확인해 주세요.`
         : "응답 생성에 실패했습니다. 서버 로그를 확인해 주세요.";
     return Response.json({ error: detail }, { status: 502 });
   }
