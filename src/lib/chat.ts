@@ -25,6 +25,41 @@ export type AgentId =
   | "hodu"
   | "uyu";
 
+/** 만두가 업무를 위임할 수 있는 에이전트. 데브(개발)와 만두 자신은 제외한다. */
+export type DelegateTarget = Exclude<AgentId, "dev" | "mandu">;
+
+export const DELEGATE_TARGETS: readonly DelegateTarget[] = [
+  "merry",
+  "kanu",
+  "dubu",
+  "hodu",
+  "uyu",
+];
+
+export function isDelegateTarget(value: unknown): value is DelegateTarget {
+  return (
+    typeof value === "string" &&
+    (DELEGATE_TARGETS as readonly string[]).includes(value)
+  );
+}
+
+/** 위임 한 건의 결과 상태 */
+export const DELEGATION_STATUSES = ["ok", "error", "timeout"] as const;
+export type DelegationStatus = (typeof DELEGATION_STATUSES)[number];
+
+/** 위임 과정의 한 건. messages.delegations(jsonb 배열)의 항목이다. */
+export interface DelegationTrace {
+  /** 업무를 맡은 에이전트 */
+  agent: DelegateTarget;
+  /** 만두가 요약해서 전달한 지시 */
+  brief: string;
+  /** 받은 답변. 실패하면 오류 안내가 들어간다. */
+  reply: string;
+  status: DelegationStatus;
+  /** 소요 시간(밀리초) */
+  ms: number;
+}
+
 /** 채팅방. general은 기존 통합 회의실이 이름만 바뀐 총괄방이다. */
 export const ROOMS = ["general", "dev"] as const;
 export type RoomId = (typeof ROOMS)[number];

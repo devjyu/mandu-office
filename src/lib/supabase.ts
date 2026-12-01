@@ -1,6 +1,7 @@
 import {
   TASK_CATEGORIES,
   type AgentId,
+  type DelegationTrace,
   type RoomId,
   type TaskCategory,
 } from "@/lib/chat";
@@ -13,6 +14,8 @@ export interface MessageRow {
   content: string;
   /** 채팅방. 마이그레이션 전에 저장된 행은 DB 기본값 'general'이다. */
   room: RoomId;
+  /** 만두의 위임 내역. 위임이 없었거나 기존 행이면 null(또는 생략). */
+  delegations?: DelegationTrace[] | null;
   created_at?: string;
 }
 
@@ -120,7 +123,7 @@ export function supabaseMessages(init: RequestInitLike = {}): Promise<Response> 
 export async function listMessages(room?: RoomId): Promise<MessageRow[]> {
   const roomFilter = room ? `&room=eq.${room}` : "";
   const response = await supabaseMessages({
-    query: `select=id,role,agent,content,room,created_at${roomFilter}&order=created_at.asc,id.asc`,
+    query: `select=id,role,agent,content,room,delegations,created_at${roomFilter}&order=created_at.asc,id.asc`,
   });
   return (await response.json()) as MessageRow[];
 }

@@ -1,7 +1,7 @@
 import { kstDay, type RoomId } from "@/lib/chat";
 import { supabaseMessages, type MessageRow } from "@/lib/supabase";
 
-const COLUMNS = "id,role,agent,content,room,created_at";
+const COLUMNS = "id,role,agent,content,room,delegations,created_at";
 
 /** 오늘 화면에 불러오는 최대 개수. 넘으면 오늘 중 오래된 쪽이 잘린다. */
 export const TODAY_MESSAGE_LIMIT = 500;
