@@ -50,6 +50,7 @@ import {
 } from "@/lib/delegation";
 import { saveToVault } from "@/lib/vault";
 import { VAULT_TOOLS, buildVaultGuide, parseSaveToVaultInput } from "@/lib/vault-tool";
+import { VAULT_READ_TOOLS, runVaultReadTool } from "@/lib/vault-read-tool";
 
 export const maxDuration = 300;
 
@@ -364,11 +365,12 @@ const DEV_TOOLS: ToolDef[] = [
 ];
 
 /**
- * save_memory, add_task, save_to_obsidian은 모든 에이전트가, GitHub 도구는 데브만, 위임 도구(ask_agent)는 만두만 사용한다.
+ * save_memory, add_task, save_to_obsidian, list_obsidian, read_obsidian은 모든 에이전트가,
+ * GitHub 도구는 데브만, 위임 도구(ask_agent)는 만두만 사용한다.
  * 위임받은 하위 에이전트는 이 함수를 거치지 않고 도구 없이 실행된다(runSubAgent).
  */
 function toolsFor(agent: AgentId): ToolDef[] {
-  const shared = [...MEMORY_TOOLS, ...TASK_TOOLS, ...VAULT_TOOLS];
+  const shared = [...MEMORY_TOOLS, ...TASK_TOOLS, ...VAULT_TOOLS, ...VAULT_READ_TOOLS];
   if (agent === "dev") return [...DEV_TOOLS, ...shared];
   if (agent === "mandu") return [...DELEGATION_TOOLS, ...shared];
   return shared;
@@ -624,6 +626,10 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
         break;
       case "save_to_obsidian":
         content = await saveToVault(parseSaveToVaultInput(input));
+        break;
+      case "list_obsidian":
+      case "read_obsidian":
+        content = await runVaultReadTool(call.name, input);
         break;
       case "ask_agent":
         if (!env.delegation) {
