@@ -1,14 +1,15 @@
 /**
  * 장기 지식 저장소(Obsidian vault, GitHub 비공개 저장소)에 마크다운을 저장한다.
- * github.ts는 코드 저장소 하나에 고정돼 있어서 별도 환경변수(VAULT_GITHUB_*)로 분리했다.
+ * GitHub 설정과 fetch 헬퍼는 vault-github.ts에 있다.
  */
-const API = "https://api.github.com";
-const DEFAULT_BRANCH = "main";
+import { VaultApiError, vaultConfig, vaultRequest } from "@/lib/vault-github";
+
 const MAX_CONTENT_CHARS = 50_000;
 const MAX_TITLE_CHARS = 80;
 const MAX_TAGS = 10;
 const MAX_MERGED_TAGS = 30;
 const MAX_TAG_CHARS = 30;
+const DEFAULT_AGENT = "mandu";
 
 export const VAULT_FOLDERS = [
   "00_Inbox",
@@ -51,59 +52,6 @@ export interface SaveToVaultInput {
   mode?: unknown;
 }
 
-class VaultApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
-function vaultConfig() {
-  const { VAULT_GITHUB_TOKEN, VAULT_GITHUB_OWNER, VAULT_GITHUB_REPO, VAULT_GITHUB_BRANCH } =
-    process.env;
-  if (!VAULT_GITHUB_TOKEN || !VAULT_GITHUB_OWNER || !VAULT_GITHUB_REPO) {
-    throw new Error(
-      "VAULT_GITHUB_TOKEN, VAULT_GITHUB_OWNER, VAULT_GITHUB_REPO 환경변수를 모두 설정해야 합니다.",
-    );
-  }
-  return {
-    token: VAULT_GITHUB_TOKEN,
-    branch: VAULT_GITHUB_BRANCH || DEFAULT_BRANCH,
-    base: `${API}/repos/${encodeURIComponent(VAULT_GITHUB_OWNER)}/${encodeURIComponent(VAULT_GITHUB_REPO)}`,
-  };
-}
-
-async function vault<T>(
-  path: string,
-  init: { method?: string; body?: unknown } = {},
-): Promise<T> {
-  const { token, base } = vaultConfig();
-  const response = await fetch(`${base}${path}`, {
-    method: init.method ?? "GET",
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "mandu-office",
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: init.body ? JSON.stringify(init.body) : undefined,
-    cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
-  });
-
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 500);
-    throw new VaultApiError(
-      `vault GitHub API ${init.method ?? "GET"} 실패 (${response.status}): ${detail}`,
-      response.status,
-    );
-  }
-  return (await response.json()) as T;
-}
-
 /** 모델이 준 제목을 안전한 파일명으로 바꾼다. 폴더는 enum이라 경로 이탈은 파일명만 막으면 된다. */
 function toFileName(title: string): string {
   const name = title
@@ -139,6 +87,11 @@ function cleanTags(raw: unknown, max: number): string[] {
   return [...new Set(tags)].slice(0, max);
 }
 
+/** frontmatter의 agent 값. YAML이 깨지지 않도록 소문자 영문·숫자·_·-만 허용한다. */
+function cleanAgent(agent: string): string {
+  return /^[a-z][a-z0-9_-]{0,19}$/.test(agent) ? agent : "unknown";
+}
+
 /** JSON 문자열은 YAML 큰따옴표 문자열로도 유효하다. */
 function yamlList(items: string[]): string {
   return `[${items.map((item) => JSON.stringify(item)).join(", ")}]`;
@@ -162,6 +115,7 @@ function buildFrontmatter(
   folder: VaultFolder,
   tags: string[],
   date: string,
+  agent: string,
 ): string {
   return [
     "---",
@@ -171,7 +125,7 @@ function buildFrontmatter(
     `tags: ${yamlList(tags)}`,
     `category: ${JSON.stringify(FOLDER_CATEGORY[folder])}`,
     "source: mandu-office",
-    "agent: mandu",
+    `agent: ${agent}`,
     "---",
   ].join("\n");
 }
@@ -189,7 +143,7 @@ function parseInlineTags(inner: string): string[] {
     .filter(Boolean);
 }
 
-/** 기존 frontmatter는 그대로 두고 updated 갱신과 태그 합치기만 한다. */
+/** 기존 frontmatter는 그대로 두고 updated 갱신과 태그 합치기만 한다. agent는 최초 작성자로 남긴다. */
 function updateFrontmatter(front: string, date: string, newTags: string[]): string {
   let out = /^updated:.*$/m.test(front)
     ? front.replace(/^updated:.*$/m, () => `updated: ${date}`)
@@ -213,7 +167,7 @@ async function getFile(
   branch: string,
 ): Promise<{ sha: string; text: string } | null> {
   try {
-    const file = await vault<{
+    const file = await vaultRequest<{
       type?: string;
       sha: string;
       content?: string;
@@ -233,7 +187,14 @@ async function getFile(
   }
 }
 
-export async function saveToVault(input: SaveToVaultInput): Promise<string> {
+/**
+ * 문서를 저장한다. agent는 새 파일의 frontmatter `agent` 필드에 기록할 에이전트 id다.
+ * (append/replace는 기존 frontmatter를 유지하므로 최초 작성자가 남는다.)
+ */
+export async function saveToVault(
+  input: SaveToVaultInput,
+  agent: string = DEFAULT_AGENT,
+): Promise<string> {
   const { folder, title, content } = input;
   const mode = input.mode ?? "create";
 
@@ -258,6 +219,7 @@ export async function saveToVault(input: SaveToVaultInput): Promise<string> {
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   const tags = cleanTags(input.tags, MAX_TAGS);
   const date = todayKst();
+  const agentId = cleanAgent(agent);
   // 모델이 frontmatter를 직접 써도 서버가 만든 것만 남기도록 제거한다.
   const body = splitFrontmatter(content.replace(/\r\n/g, "\n")).body.trim();
   if (!body) throw new Error("content에 본문이 없습니다.");
@@ -278,26 +240,29 @@ export async function saveToVault(input: SaveToVaultInput): Promise<string> {
 
     let text: string;
     if (!existing) {
-      text = `${buildFrontmatter(fileName, vaultFolder, tags, date)}\n\n${body}\n`;
+      text = `${buildFrontmatter(fileName, vaultFolder, tags, date, agentId)}\n\n${body}\n`;
     } else {
       const { front, body: oldBody } = splitFrontmatter(existing.text);
       const header = front
         ? `---\n${updateFrontmatter(front, date, tags)}\n---`
-        : buildFrontmatter(fileName, vaultFolder, tags, date);
+        : buildFrontmatter(fileName, vaultFolder, tags, date, agentId);
       const nextBody = vaultMode === "append" ? `${oldBody.trimEnd()}\n\n${body}` : body;
       text = `${header}\n\n${nextBody.replace(/^\n+/, "")}\n`;
     }
 
     try {
-      const result = await vault<{ commit: { html_url: string } }>(`/contents/${encodedPath}`, {
-        method: "PUT",
-        body: {
-          message: `vault: ${vaultMode} ${path}`,
-          content: Buffer.from(text, "utf8").toString("base64"),
-          branch,
-          ...(existing ? { sha: existing.sha } : {}),
+      const result = await vaultRequest<{ commit: { html_url: string } }>(
+        `/contents/${encodedPath}`,
+        {
+          method: "PUT",
+          body: {
+            message: `vault: ${vaultMode} ${path}`,
+            content: Buffer.from(text, "utf8").toString("base64"),
+            branch,
+            ...(existing ? { sha: existing.sha } : {}),
+          },
         },
-      });
+      );
       return `저장 완료 (${MODE_LABEL[vaultMode]}): ${path}\n커밋: ${result.commit.html_url}`;
     } catch (error) {
       // 읽은 뒤 다른 곳에서 파일이 바뀌면 409/422가 난다. 한 번만 다시 읽고 시도한다.
