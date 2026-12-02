@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Linkified from "@/components/Linkified";
 import {
   AGENT_LABELS,
@@ -11,8 +12,23 @@ const STATUS_LABEL: Record<DelegationStatus, string> = {
   timeout: "시간 초과",
 };
 
+const STATUS_ICON: Record<DelegationStatus, string> = {
+  ok: "✓",
+  error: "✕",
+  timeout: "⏱",
+};
+
 function formatSeconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}초`;
+}
+
+/** 요약 줄용 상태 아이콘. 아이콘만으로 뜻이 전달되도록 aria-label을 붙인다. */
+function StatusIcon({ status }: { status: DelegationStatus }) {
+  return (
+    <span role="img" aria-label={STATUS_LABEL[status]}>
+      {STATUS_ICON[status]}
+    </span>
+  );
 }
 
 /**
@@ -26,16 +42,27 @@ export default function DelegationTraces({
 }) {
   if (traces.length === 0) return null;
 
-  // 같은 에이전트에게 여러 번 맡겼어도 요약줄에는 한 번만 보여 준다.
-  const names = Array.from(
-    new Set(traces.map((trace) => AGENT_LABELS[trace.agent])),
+  // 같은 에이전트·같은 상태는 요약줄에 한 번만 보여 준다.
+  // 같은 에이전트가 성공과 실패를 섞어 냈다면 상태별로 각각 보인다.
+  const entries = Array.from(
+    new Map(
+      traces.map((trace) => [`${trace.agent}:${trace.status}`, trace] as const),
+    ).values(),
   );
   const failed = traces.filter((trace) => trace.status !== "ok").length;
 
   return (
     <details className="mt-1.5 w-full max-w-[85%] rounded-xl border border-border bg-surface text-sm">
       <summary className="min-h-10 cursor-pointer px-3 py-2 text-muted [overflow-wrap:anywhere]">
-        🔀 위임 {traces.length}건 · {names.join(", ")}
+        🔀 위임 {traces.length}건 ·{" "}
+        {entries.map((trace, index) => (
+          <Fragment key={`${trace.agent}:${trace.status}`}>
+            {index > 0 && ", "}
+            <span className={trace.status === "ok" ? "" : "text-red-500"}>
+              {AGENT_LABELS[trace.agent]} <StatusIcon status={trace.status} />
+            </span>
+          </Fragment>
+        ))}
         {failed > 0 && (
           <span className="text-red-500"> · {failed}건 실패</span>
         )}
@@ -50,6 +77,7 @@ export default function DelegationTraces({
                   → {AGENT_LABELS[trace.agent]}에게
                 </span>
                 <span className={ok ? "" : "text-red-500"}>
+                  <span aria-hidden="true">{STATUS_ICON[trace.status]} </span>
                   {STATUS_LABEL[trace.status]}
                 </span>
                 <span>{formatSeconds(trace.ms)}</span>
