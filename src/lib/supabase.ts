@@ -25,6 +25,12 @@ export interface MemoryRow {
   content: string;
 }
 
+/** memories 테이블의 한 행 (id, 저장 시각 포함). 기억 조회·수정·삭제 도구가 쓴다. */
+export interface MemoryRecord extends MemoryRow {
+  id: string;
+  created_at?: string;
+}
+
 /** 할 일 보드 카테고리. 클라이언트도 쓰도록 chat.ts에 정의하고 여기서 다시 내보낸다. */
 export { TASK_CATEGORIES };
 export type { TaskCategory };
@@ -154,7 +160,7 @@ export async function deleteAllMessages(): Promise<void> {
   });
 }
 
-/** created_at 오름차순으로 전체 공용 기억(category, content)을 조회한다. */
+/** created_at 오름차순으로 전체 공용 기억(category, content)을 조회한다. 프롬프트 주입용이라 id는 가져오지 않는다. */
 export async function getMemories(): Promise<MemoryRow[]> {
   const response = await supabaseRequest("memories", {
     query: "select=category,content&order=created_at.asc",
@@ -172,6 +178,76 @@ export async function addMemory(
     body: { category, content },
     prefer: "return=minimal",
   });
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MEMORY_COLUMNS = "id,category,content,created_at";
+
+/**
+ * 기억 id를 검증한다. id는 쿼리스트링에 들어가므로 uuid 형식만 허용하고,
+ * 통과하면 소문자 uuid를 돌려준다. 형식이 틀리면 null.
+ */
+export function parseMemoryId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+function requireMemoryId(id: unknown): string {
+  const parsed = parseMemoryId(id);
+  if (parsed === null) throw new Error("올바르지 않은 기억 id입니다.");
+  return parsed;
+}
+
+async function readMemoryRecords(response: Response): Promise<MemoryRecord[]> {
+  const rows = (await response.json()) as unknown;
+  return Array.isArray(rows) ? (rows as MemoryRecord[]) : [];
+}
+
+/** id, created_at을 포함해 전체 기억을 오래된 순으로 조회한다. */
+export async function listMemoryRecords(): Promise<MemoryRecord[]> {
+  const response = await supabaseRequest("memories", {
+    query: `select=${MEMORY_COLUMNS}&order=created_at.asc`,
+  });
+  return readMemoryRecords(response);
+}
+
+/** id로 기억 한 건을 조회한다. 없으면 null. */
+export async function getMemoryById(id: string): Promise<MemoryRecord | null> {
+  const response = await supabaseRequest("memories", {
+    query: `select=${MEMORY_COLUMNS}&id=eq.${requireMemoryId(id)}`,
+  });
+  const rows = await readMemoryRecords(response);
+  return rows[0] ?? null;
+}
+
+/** 기억의 content/category를 수정하고 수정된 행을 돌려준다. 해당 id가 없으면 null. */
+export async function updateMemoryById(
+  id: string,
+  patch: { content?: string; category?: string },
+): Promise<MemoryRecord | null> {
+  const response = await supabaseRequest("memories", {
+    method: "PATCH",
+    query: `id=eq.${requireMemoryId(id)}&select=${MEMORY_COLUMNS}`,
+    body: patch,
+    prefer: "return=representation",
+  });
+  const rows = await readMemoryRecords(response);
+  return rows[0] ?? null;
+}
+
+/** 기억 한 건을 삭제하고 삭제된 행을 돌려준다. 해당 id가 없으면 null. */
+export async function deleteMemoryById(
+  id: string,
+): Promise<MemoryRecord | null> {
+  const response = await supabaseRequest("memories", {
+    method: "DELETE",
+    query: `id=eq.${requireMemoryId(id)}&select=${MEMORY_COLUMNS}`,
+    prefer: "return=representation",
+  });
+  const rows = await readMemoryRecords(response);
+  return rows[0] ?? null;
 }
 
 /** 새 할 일 입력을 검증·정규화한다. 실패하면 사용자에게 보여 줄 오류 메시지를 돌려준다. */
