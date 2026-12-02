@@ -595,9 +595,12 @@ async function delegate(
     const timedOut =
       error instanceof SubAgentTimeoutError ||
       Date.now() - startedAt >= reserved.timeoutMs - 1_000;
+    // 원인을 트레이스에서 바로 알 수 있도록 LLM API 상태 코드를 붙인다(예: 429, 503).
+    const statusNote =
+      error instanceof LlmApiError ? ` (API 오류 ${error.status})` : "";
     const message = timedOut
-      ? `${name}가 제한 시간 안에 답하지 못했습니다.`
-      : `${name}의 응답을 받지 못했습니다.`;
+      ? `${name}가 제한 시간 안에 답하지 못했습니다${statusNote}.`
+      : `${name}의 응답을 받지 못했습니다${statusNote}.`;
     finish(timedOut ? "timeout" : "error", message);
     throw new Error(
       `${message} 이 에이전트 몫은 빼고, 받은 결과와 네 지식으로 가능한 만큼만 답하세요.`,
