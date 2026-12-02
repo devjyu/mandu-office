@@ -1,61 +1,14 @@
 /**
  * 장기 지식 저장소(Obsidian vault, GitHub 비공개 저장소)의 문서 목록 조회와 읽기.
  * 저장은 vault.ts가 맡는다. 여기서는 읽기 전용 호출만 한다.
- * 환경변수(VAULT_GITHUB_*)는 vault.ts와 같다. (설정·fetch 헬퍼는 다음 정리 때 vault.ts와 합칠 예정)
+ * GitHub 설정과 fetch 헬퍼는 vault-github.ts에 있다.
  */
 import { VAULT_FOLDERS, type VaultFolder } from "@/lib/vault";
+import { VaultApiError, vaultConfig, vaultRequest } from "@/lib/vault-github";
 
-const API = "https://api.github.com";
-const DEFAULT_BRANCH = "main";
 const MAX_LIST_ITEMS = 200;
 const MAX_READ_CHARS = 15_000;
 const MAX_KEYWORD_CHARS = 80;
-
-class VaultReadError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
-function readConfig() {
-  const { VAULT_GITHUB_TOKEN, VAULT_GITHUB_OWNER, VAULT_GITHUB_REPO, VAULT_GITHUB_BRANCH } =
-    process.env;
-  if (!VAULT_GITHUB_TOKEN || !VAULT_GITHUB_OWNER || !VAULT_GITHUB_REPO) {
-    throw new Error(
-      "VAULT_GITHUB_TOKEN, VAULT_GITHUB_OWNER, VAULT_GITHUB_REPO 환경변수를 모두 설정해야 합니다.",
-    );
-  }
-  return {
-    token: VAULT_GITHUB_TOKEN,
-    branch: VAULT_GITHUB_BRANCH || DEFAULT_BRANCH,
-    base: `${API}/repos/${encodeURIComponent(VAULT_GITHUB_OWNER)}/${encodeURIComponent(VAULT_GITHUB_REPO)}`,
-  };
-}
-
-async function vaultGet<T>(path: string): Promise<T> {
-  const { token, base } = readConfig();
-  const response = await fetch(`${base}${path}`, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "mandu-office",
-    },
-    cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300);
-    throw new VaultReadError(
-      `vault GitHub API GET 실패 (${response.status}): ${detail}`,
-      response.status,
-    );
-  }
-  return (await response.json()) as T;
-}
 
 function formatSize(bytes: number | undefined): string {
   if (typeof bytes !== "number") return "";
@@ -69,17 +22,17 @@ interface TreeResponse {
 
 /** 8개 폴더 아래의 .md 파일 목록. folder로 좁히고 keyword(파일명 일부)로 거를 수 있다. */
 export async function listVaultFiles(folder?: VaultFolder, keyword?: string): Promise<string> {
-  const { branch } = readConfig();
+  const { branch } = vaultConfig();
   const needle = keyword?.normalize("NFC").trim().toLowerCase().slice(0, MAX_KEYWORD_CHARS);
 
   let data: TreeResponse;
   try {
-    data = await vaultGet<TreeResponse>(
+    data = await vaultRequest<TreeResponse>(
       `/git/trees/${encodeURIComponent(branch)}?recursive=1`,
     );
   } catch (error) {
     // 커밋이 하나도 없는 빈 저장소는 404/409로 응답한다.
-    if (error instanceof VaultReadError && (error.status === 404 || error.status === 409)) {
+    if (error instanceof VaultApiError && (error.status === 404 || error.status === 409)) {
       return "vault에 문서가 없습니다. (저장소가 비어 있거나 브랜치를 찾지 못했습니다. 브랜치명은 VAULT_GITHUB_BRANCH로 확인하세요.)";
     }
     throw error;
@@ -142,7 +95,7 @@ async function fetchVaultText(path: string, branch: string): Promise<string | nu
   for (const candidate of new Set([path, path.normalize("NFD")])) {
     const encoded = candidate.split("/").map(encodeURIComponent).join("/");
     try {
-      const file = await vaultGet<{ type?: string; content?: string; encoding?: string }>(
+      const file = await vaultRequest<{ type?: string; content?: string; encoding?: string }>(
         `/contents/${encoded}?ref=${encodeURIComponent(branch)}`,
       );
       if (Array.isArray(file) || file.type !== "file") {
@@ -153,7 +106,7 @@ async function fetchVaultText(path: string, branch: string): Promise<string | nu
       }
       return Buffer.from(file.content ?? "", "base64").toString("utf8").replace(/\r\n/g, "\n");
     } catch (error) {
-      if (error instanceof VaultReadError && error.status === 404) continue;
+      if (error instanceof VaultApiError && error.status === 404) continue;
       throw error;
     }
   }
@@ -163,7 +116,7 @@ async function fetchVaultText(path: string, branch: string): Promise<string | nu
 /** 문서를 읽어 돌려준다. 길면 MAX_READ_CHARS씩 끊어 주고, offset으로 이어 읽게 한다. */
 export async function readVaultFile(rawPath: unknown, offset = 0): Promise<string> {
   const path = normalizeReadPath(rawPath);
-  const { branch } = readConfig();
+  const { branch } = vaultConfig();
 
   const text = await fetchVaultText(path, branch);
   if (text === null) {
