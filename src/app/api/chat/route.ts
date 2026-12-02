@@ -490,6 +490,8 @@ class SubAgentTimeoutError extends Error {
 interface ToolEnv {
   prUrls: string[];
   allowedTools: ReadonlySet<string>;
+  /** 도구를 실행하는 에이전트. save_to_obsidian의 frontmatter agent 필드에 기록된다. */
+  agent: AgentId;
   /** 위임 컨텍스트. 위임할 수 없는 에이전트(만두 외 모두, 하위 에이전트 포함)는 null이다. */
   delegation: DelegationContext | null;
   memories: MemoryRow[];
@@ -510,6 +512,7 @@ async function runSubAgent(
   const env: ToolEnv = {
     prUrls: [],
     allowedTools: new Set<string>(),
+    agent,
     delegation: null,
     memories,
   };
@@ -625,7 +628,7 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
         content = await createTask(input);
         break;
       case "save_to_obsidian":
-        content = await saveToVault(parseSaveToVaultInput(input));
+        content = await saveToVault(parseSaveToVaultInput(input), env.agent);
         break;
       case "list_obsidian":
       case "read_obsidian":
@@ -660,6 +663,7 @@ async function runAgent(
   const env: ToolEnv = {
     prUrls,
     allowedTools: new Set(tools.map((tool) => tool.name)),
+    agent,
     // 위임은 만두만 할 수 있다.
     delegation: agent === "mandu" ? delegation : null,
     memories,
