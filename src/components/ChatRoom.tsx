@@ -201,9 +201,13 @@ export default function ChatRoom({
   );
 
   // 마운트할 때와 방이 바뀔 때 해당 방의 오늘 대화를 불러온다.
+  // loadToday는 내부에서 setState를 호출하므로, 이펙트 본문에서 바로 부르지 않고
+  // 마이크로태스크로 미룬다(react-hooks/set-state-in-effect). 취소·순번 검사는 loadToday가 처리한다.
   useEffect(() => {
     let cancelled = false;
-    loadToday(() => cancelled, false);
+    Promise.resolve().then(() => {
+      if (!cancelled) return loadToday(() => cancelled, false);
+    });
     return () => {
       cancelled = true;
     };
