@@ -4,6 +4,8 @@ const MAX_LIST_ENTRIES = 1000;
 const MAX_READ_BYTES = 200_000;
 /** get_pr_checks가 로그를 조회하는 실패 작업의 최대 개수 */
 const MAX_CHECK_LOG_JOBS = 3;
+/** get_pr_checks가 작업(job) 목록을 조회하는 워크플로 run의 최대 개수 */
+const MAX_JOB_LOOKUP_RUNS = 20;
 /** get_pr_checks가 실패 로그에서 남기는 마지막 줄 수와 최대 글자 수 */
 const MAX_LOG_LINES = 40;
 const MAX_LOG_CHARS = 1_500;
@@ -222,19 +224,43 @@ export async function createPr(input: CreatePrInput): Promise<string> {
   }
 }
 
-interface CheckRun {
+/** GET /actions/runs 응답의 워크플로 run (Actions: read 권한만 필요) */
+interface WorkflowRun {
+  id: number;
+  name: string | null;
+  status: string;
+  conclusion: string | null;
+  html_url: string | null;
+}
+
+/** GET /actions/runs/{id}/jobs 응답의 작업(job) */
+interface WorkflowJob {
   id: number;
   name: string;
   status: string;
   conclusion: string | null;
   html_url: string | null;
-  app?: { slug?: string } | null;
+  steps?: JobStep[];
 }
 
 interface JobStep {
   name: string;
   number: number;
   conclusion: string | null;
+}
+
+/**
+ * 출력에서 체크 하나로 취급하는 단위. 보통은 작업(job)이고,
+ * 작업 정보를 얻지 못한 run은 run 자체가 하나의 항목이 된다(jobId 없음).
+ */
+interface CheckEntry {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string | null;
+  jobId?: number;
+  steps?: JobStep[];
+  note?: string;
 }
 
 type CheckState = "success" | "failure" | "pending" | "other";
@@ -271,18 +297,18 @@ const STATUS_LABELS: Record<string, string> = {
   in_progress: "진행 중",
 };
 
-function checkState(run: CheckRun): CheckState {
-  if (run.status !== "completed") return "pending";
-  if (run.conclusion && SUCCESS_CONCLUSIONS.has(run.conclusion)) return "success";
-  if (run.conclusion && FAILURE_CONCLUSIONS.has(run.conclusion)) return "failure";
+function checkState(check: CheckEntry): CheckState {
+  if (check.status !== "completed") return "pending";
+  if (check.conclusion && SUCCESS_CONCLUSIONS.has(check.conclusion)) return "success";
+  if (check.conclusion && FAILURE_CONCLUSIONS.has(check.conclusion)) return "failure";
   return "other";
 }
 
-function checkLabel(run: CheckRun): string {
-  if (run.status !== "completed") return STATUS_LABELS[run.status] ?? "진행 중";
+function checkLabel(check: CheckEntry): string {
+  if (check.status !== "completed") return STATUS_LABELS[check.status] ?? "진행 중";
   return (
-    (run.conclusion && CONCLUSION_LABELS[run.conclusion]) ||
-    run.conclusion ||
+    (check.conclusion && CONCLUSION_LABELS[check.conclusion]) ||
+    check.conclusion ||
     "알 수 없음"
   );
 }
@@ -317,38 +343,68 @@ function indent(text: string): string {
     .join("\n");
 }
 
-/** 실패한 체크 하나의 실패 스텝과 로그 끝부분. 일부 조회가 실패해도 가능한 만큼 돌려준다. */
-async function failedCheckDetail(run: CheckRun): Promise<string> {
-  if (run.app?.slug !== "github-actions") {
-    return "  (GitHub Actions 작업이 아니라서 로그를 조회하지 않았습니다.)";
-  }
+/** run 자체를 체크 항목 하나로 바꾼다(작업 정보를 얻지 못했을 때). */
+function runEntry(run: WorkflowRun, note?: string): CheckEntry {
+  return {
+    name: run.name?.trim() || `워크플로 run #${run.id}`,
+    status: run.status,
+    conclusion: run.conclusion,
+    html_url: run.html_url,
+    note,
+  };
+}
 
-  const [job, log] = await Promise.allSettled([
-    github<{ steps?: JobStep[] }>(`/actions/jobs/${run.id}`),
-    githubText(`/actions/jobs/${run.id}/logs`),
-  ]);
+/** run에 속한 작업(job)을 체크 항목으로 바꾼다. 실패하거나 비어 있으면 run 항목으로 대신한다. */
+async function runToEntries(run: WorkflowRun): Promise<CheckEntry[]> {
+  let jobs: WorkflowJob[];
+  try {
+    ({ jobs } = await github<{ jobs: WorkflowJob[] }>(
+      `/actions/runs/${run.id}/jobs?per_page=100`,
+    ));
+  } catch (error) {
+    return [runEntry(run, `작업 목록을 가져오지 못했습니다: ${errorText(error)}`)];
+  }
+  if (jobs.length === 0) {
+    return [runEntry(run, "이 run에는 아직 작업이 없습니다.")];
+  }
+  return jobs.map((job) => ({
+    name: job.name,
+    status: job.status,
+    conclusion: job.conclusion,
+    html_url: job.html_url,
+    jobId: job.id,
+    steps: job.steps,
+  }));
+}
+
+/** 실패한 체크 하나의 실패 스텝과 로그 끝부분. 일부 조회가 실패해도 가능한 만큼 돌려준다. */
+async function failedCheckDetail(check: CheckEntry): Promise<string> {
+  if (check.jobId === undefined) {
+    return `  (작업 정보가 없어 로그를 조회하지 않았습니다.${check.note ? ` ${check.note}` : ""})`;
+  }
 
   const parts: string[] = [];
-  if (job.status === "fulfilled") {
-    const steps = (job.value.steps ?? [])
-      .filter((step) => step.conclusion && FAILURE_CONCLUSIONS.has(step.conclusion))
-      .map((step) => `${step.number}. ${step.name}`);
-    if (steps.length > 0) parts.push(`  실패한 스텝: ${steps.join(", ")}`);
-  }
-  if (log.status === "fulfilled") {
-    const summary = summarizeLog(log.value);
+  const steps = (check.steps ?? [])
+    .filter((step) => step.conclusion && FAILURE_CONCLUSIONS.has(step.conclusion))
+    .map((step) => `${step.number}. ${step.name}`);
+  if (steps.length > 0) parts.push(`  실패한 스텝: ${steps.join(", ")}`);
+
+  try {
+    const summary = summarizeLog(await githubText(`/actions/jobs/${check.jobId}/logs`));
     parts.push(
       summary ? `  로그 끝부분:\n${indent(summary)}` : "  (로그가 비어 있습니다.)",
     );
-  } else {
-    parts.push(`  (로그를 가져오지 못했습니다: ${errorText(log.reason)})`);
+  } catch (error) {
+    parts.push(`  (로그를 가져오지 못했습니다: ${errorText(error)})`);
   }
   return parts.join("\n");
 }
 
 /**
- * PR의 최신 커밋에 대한 체크 런 상태를 조회한다(읽기 전용).
- * 실패한 GitHub Actions 작업은 실패 스텝과 로그 끝부분 요약을 함께 돌려준다.
+ * PR의 최신 커밋(head sha)에 대한 GitHub Actions 상태를 조회한다(읽기 전용).
+ * Checks 권한 없이 Actions: read 권한만으로 동작하도록 check-runs 대신
+ * 워크플로 run과 작업(job) 목록을 쓴다. Actions 외 앱의 체크는 포함되지 않는다.
+ * 실패한 작업은 실패 스텝과 로그 끝부분 요약을 함께 돌려준다.
  */
 export async function getPrChecks(prNumber: unknown): Promise<string> {
   const number =
@@ -365,16 +421,23 @@ export async function getPrChecks(prNumber: unknown): Promise<string> {
     merged?: boolean;
     head: { sha: string; ref: string };
   }>(`/pulls/${number}`);
-  const { check_runs: runs } = await github<{ check_runs: CheckRun[] }>(
-    `/commits/${pr.head.sha}/check-runs?per_page=100`,
-  );
+  const { workflow_runs: workflowRuns } = await github<{
+    workflow_runs: WorkflowRun[];
+  }>(`/actions/runs?head_sha=${encodeURIComponent(pr.head.sha)}&per_page=100`);
 
-  const states = runs.map(checkState);
+  const lookedUp = workflowRuns.slice(0, MAX_JOB_LOOKUP_RUNS);
+  const rest = workflowRuns.slice(MAX_JOB_LOOKUP_RUNS);
+  const checks: CheckEntry[] = [
+    ...(await Promise.all(lookedUp.map(runToEntries))).flat(),
+    ...rest.map((run) => runEntry(run, "조회 개수 제한으로 작업 목록을 가져오지 않았습니다.")),
+  ];
+
+  const states = checks.map(checkState);
   const count = (state: CheckState) => states.filter((s) => s === state).length;
-  const failed = runs.filter((_, index) => states[index] === "failure");
+  const failed = checks.filter((_, index) => states[index] === "failure");
 
   let overall: string;
-  if (runs.length === 0) {
+  if (checks.length === 0) {
     overall = "체크 없음 (워크플로가 아직 시작되지 않았거나 이 PR에는 없을 수 있음)";
   } else if (failed.length > 0) {
     overall = "실패";
@@ -393,16 +456,20 @@ export async function getPrChecks(prNumber: unknown): Promise<string> {
     `종합: ${overall}`,
     `성공 ${count("success")} · 실패 ${count("failure")} · 진행 중 ${count("pending")} · 기타 ${count("other")}`,
   ];
-  if (runs.length > 0) {
-    lines.push("", "체크 목록:", ...runs.map((run) => `- ${run.name}: ${checkLabel(run)}`));
+  if (checks.length > 0) {
+    lines.push(
+      "",
+      "체크 목록:",
+      ...checks.map((check) => `- ${check.name}: ${checkLabel(check)}`),
+    );
   }
 
   const targets = failed.slice(0, MAX_CHECK_LOG_JOBS);
   const details = await Promise.all(targets.map(failedCheckDetail));
-  targets.forEach((run, index) => {
+  targets.forEach((check, index) => {
     lines.push(
       "",
-      `[실패] ${run.name}${run.html_url ? ` — ${run.html_url}` : ""}`,
+      `[실패] ${check.name}${check.html_url ? ` — ${check.html_url}` : ""}`,
       details[index],
     );
   });
