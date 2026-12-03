@@ -336,7 +336,7 @@ export default function BoardView({
               <p className="mt-10 text-center text-sm leading-6 text-muted">
                 등록된 할 일이 없어요.
                 <br />
-                위 폼이나 회의실에서 "할 일로 등록해 줘"라고 해 보세요.
+                위 폼이나 회의실에서 &quot;할 일로 등록해 줘&quot;라고 해 보세요.
               </p>
             ) : (
               <ul className="flex flex-col gap-2">
