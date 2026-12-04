@@ -7,6 +7,44 @@
   --border: #eadfd1;
   --muted: #84776a;
   --accent: #b4531f;
+
+  /* 오피스룸: 공간·상태 */
+  --floor: #f6e9d8;
+  --wall: #e8d5be;
+  --meeting-floor: #e9f0fa;
+  --status-idle: #34c759;
+  --status-busy: #ffb020;
+  --status-error: #ff5c5c;
+
+  /* 오피스룸: 에이전트 러그 (AgentId와 이름 일치) */
+  --rug-mandu: #ff9f43;
+  --rug-dev: #4f6bff;
+  --rug-pixie: #b07cff;
+  --rug-merry: #ff8fa3;
+  --rug-kanu: #a9744f;
+  --rug-dubu: #7fd1ae;
+  --rug-hodu: #a3a04b;
+  --rug-uyu: #9bddf0;
+
+  /* 오피스룸: 레이아웃·글로우 */
+  --rug-opacity: 0.35;
+  --glow-max: 0.6;
+  --dash-h: 44px;
+  --map-h: clamp(240px, 36dvh, 320px);
+  --map-h-kb: 64px;
+}
+
+/* dvh 미지원(iOS 15.4 미만) 폴백 */
+@supports not (height: 1dvh) {
+  :root {
+    --map-h: clamp(240px, 36vh, 320px);
+  }
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --dash-h: 48px;
+  }
 }
 
 @theme inline {
@@ -16,6 +54,20 @@
   --color-border: var(--border);
   --color-muted: var(--muted);
   --color-accent: var(--accent);
+  --color-floor: var(--floor);
+  --color-wall: var(--wall);
+  --color-meeting-floor: var(--meeting-floor);
+  --color-status-idle: var(--status-idle);
+  --color-status-busy: var(--status-busy);
+  --color-status-error: var(--status-error);
+  --color-rug-mandu: var(--rug-mandu);
+  --color-rug-dev: var(--rug-dev);
+  --color-rug-pixie: var(--rug-pixie);
+  --color-rug-merry: var(--rug-merry);
+  --color-rug-kanu: var(--rug-kanu);
+  --color-rug-dubu: var(--rug-dubu);
+  --color-rug-hodu: var(--rug-hodu);
+  --color-rug-uyu: var(--rug-uyu);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -26,6 +78,11 @@
     --border: #3a332c;
     --muted: #a89b8d;
     --accent: #c9642c;
+
+    --floor: #2a2420;
+    --wall: #3a312b;
+    --meeting-floor: #232a36;
+    --glow-max: 0.75;
   }
 }
 
@@ -35,4 +92,57 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
     "Noto Sans KR", sans-serif;
   overscroll-behavior: none;
+}
+
+/* 응답 중인 캐릭터 러그 글로우. 색은 --glow 변수로 넘긴다. */
+.rug-glow {
+  position: relative;
+  isolation: isolate;
+}
+
+.rug-glow::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--glow);
+  filter: blur(14px);
+  pointer-events: none;
+  animation: rug-breathe 2.2s ease-in-out infinite;
+}
+
+@keyframes rug-breathe {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: var(--glow-max);
+  }
+}
+
+.status-busy {
+  animation: status-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes status-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rug-glow::after {
+    animation: none;
+    opacity: 0.45;
+  }
+
+  .status-busy {
+    animation: none;
+  }
 }
