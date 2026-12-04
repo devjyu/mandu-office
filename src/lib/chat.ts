@@ -1,5 +1,6 @@
 /** 서버와 클라이언트가 함께 쓰는 값 */
 export const DEV_TAG = "#데브";
+export const PIXIE_TAG = "#픽시";
 export const MANDU_TAG = "#만두";
 export const MERRY_TAG = "#메리";
 export const KANU_TAG = "#카누";
@@ -8,6 +9,7 @@ export const HODU_TAG = "#호두";
 export const UYU_TAG = "#우유";
 export const TAGS = [
   DEV_TAG,
+  PIXIE_TAG,
   MANDU_TAG,
   MERRY_TAG,
   KANU_TAG,
@@ -18,6 +20,7 @@ export const TAGS = [
 
 export type AgentId =
   | "dev"
+  | "pixie"
   | "mandu"
   | "merry"
   | "kanu"
@@ -28,6 +31,7 @@ export type AgentId =
 /** 화면에 표시하는 에이전트 이름(이모지 포함) */
 export const AGENT_LABELS: Record<AgentId, string> = {
   dev: "🧑‍💻 데브",
+  pixie: "✨ 픽시",
   mandu: "🥟 만두",
   merry: "💐 메리",
   kanu: "☕ 카누",
@@ -36,8 +40,11 @@ export const AGENT_LABELS: Record<AgentId, string> = {
   uyu: "🥛 우유",
 };
 
-/** 만두가 업무를 위임할 수 있는 에이전트. 데브(개발)와 만두 자신은 제외한다. */
-export type DelegateTarget = Exclude<AgentId, "dev" | "mandu">;
+/**
+ * 만두가 업무를 위임할 수 있는 에이전트.
+ * 데브(개발), 픽시(UI/UX 설계, #픽시 태그로 직접 호출), 만두 자신은 제외한다.
+ */
+export type DelegateTarget = Exclude<AgentId, "dev" | "pixie" | "mandu">;
 
 export const DELEGATE_TARGETS: readonly DelegateTarget[] = [
   "merry",
