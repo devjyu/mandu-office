@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -12,13 +13,24 @@ import {
 import BoardView from "@/components/BoardView";
 import DelegationTraces from "@/components/DelegationTrace";
 import Linkified from "@/components/Linkified";
+import OfficeDashboardBar from "@/components/OfficeDashboardBar";
+import OfficeMap, { type AgentPresence } from "@/components/OfficeMap";
+import OfficePanel, { type PanelTab } from "@/components/OfficePanel";
+import OfficeShell from "@/components/OfficeShell";
 import {
   AGENT_LABELS,
   DEFAULT_ROOM,
   DEV_TAG,
+  DUBU_TAG,
+  HODU_TAG,
+  KANU_TAG,
+  MANDU_TAG,
+  MERRY_TAG,
+  PIXIE_TAG,
   ROOM_DEFAULT_AGENT,
   ROOM_LABELS,
   TAGS,
+  UYU_TAG,
   kstDay,
   type AgentId,
   type ChatMessage,
@@ -26,22 +38,6 @@ import {
   type RoomId,
 } from "@/lib/chat";
 import { parseDelegations } from "@/lib/delegation";
-
-type Tab = "chat" | "board";
-
-/** 상단 전환 버튼. room이 있으면 채팅 화면의 해당 방, 없으면 보드다. */
-interface NavItem {
-  key: string;
-  label: string;
-  tab: Tab;
-  room?: RoomId;
-}
-
-const NAV_ITEMS: NavItem[] = [
-  { key: "general", label: "🥟 총괄방", tab: "chat", room: "general" },
-  { key: "dev", label: "🧑‍💻 개발방", tab: "chat", room: "dev" },
-  { key: "board", label: "✅ 보드", tab: "board" },
-];
 
 interface Entry extends ChatMessage {
   id: number;
@@ -52,6 +48,76 @@ interface Entry extends ChatMessage {
   failed?: boolean;
   /** 만두가 하위 에이전트에게 위임한 과정. 화면 표시에만 쓰고 모델에는 보내지 않는다. */
   delegations?: DelegationTrace[];
+}
+
+/** 위임이 있는 응답 뒤에 회의실 연출을 유지하는 시간(ms) */
+const MEETING_DURATION_MS = 5_000;
+
+/**
+ * 메시지 시작 태그와 에이전트의 대응. 서버(src/app/api/chat/route.ts)의 TAG_AGENTS와 같은 순서·규칙이다.
+ * 서버 쪽 상수가 export되어 있지 않아 이 파일에 복제했다. 서버 라우팅을 바꾸면 함께 고쳐야 한다.
+ */
+const TAG_AGENTS: ReadonlyArray<readonly [string, AgentId]> = [
+  [DEV_TAG, "dev"],
+  [PIXIE_TAG, "pixie"],
+  [MANDU_TAG, "mandu"],
+  [MERRY_TAG, "merry"],
+  [KANU_TAG, "kanu"],
+  [DUBU_TAG, "dubu"],
+  [HODU_TAG, "hodu"],
+  [UYU_TAG, "uyu"],
+];
+
+/**
+ * 전송 시점에 응답할 에이전트를 추정한다. 서버의 resolveAgent와 같은 규칙이다.
+ * (trimStart 후 태그로 시작하면 그 에이전트, 없으면 방의 기본 에이전트)
+ * 서버가 실제로 어떻게 라우팅했는지는 응답이 와야 알 수 있는 추정치다.
+ */
+export function resolveTargetAgent(input: string, room: RoomId): AgentId {
+  const text = input.trimStart();
+  for (const [tag, agent] of TAG_AGENTS) {
+    if (text.startsWith(tag)) return agent;
+  }
+  return ROOM_DEFAULT_AGENT[room];
+}
+
+export interface PresenceSource {
+  /** 응답을 기다리는 중인 에이전트(추정) */
+  pendingAgent: AgentId | null;
+  /** 마지막 요청이 실패한 에이전트 */
+  errorAgent: AgentId | null;
+  /** 회의실에 나타낼 에이전트 */
+  meeting: AgentId[];
+}
+
+/**
+ * 맵과 대시보드에 넘길 presence를 만든다.
+ * 뒤에 오는 규칙이 앞의 값을 덮어쓴다: meeting -> error -> busy.
+ */
+export function buildPresence({
+  pendingAgent,
+  errorAgent,
+  meeting,
+}: PresenceSource): Partial<Record<AgentId, AgentPresence>> {
+  const presence: Partial<Record<AgentId, AgentPresence>> = {};
+  for (const id of meeting) {
+    presence[id] = { status: "idle", inMeeting: true };
+  }
+  if (errorAgent) {
+    presence[errorAgent] = { status: "error", bubble: "응답 실패" };
+  }
+  if (pendingAgent) {
+    presence[pendingAgent] = { status: "busy", bubble: "응답 중…" };
+  }
+  return presence;
+}
+
+/** 서버 응답의 agent 값이 알려진 에이전트인지 확인한다. */
+function isAgentId(value: unknown): value is AgentId {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(AGENT_LABELS, value)
+  );
 }
 
 /** /api/messages 응답의 행을 화면용 항목으로 바꾼다. 형식이 맞지 않는 행은 버린다. */
@@ -121,7 +187,7 @@ export default function ChatRoom({
 }: {
   onUnauthorized: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>("chat");
+  const [tab, setTab] = useState<PanelTab>("chat");
   // 현재 방. 대화 조회·전송·문맥은 모두 이 방 기준이다.
   const [room, setRoom] = useState<RoomId>(DEFAULT_ROOM);
   // 오늘(한국 시간) 대화. 모델에 보내는 대화 기록은 이 목록(현재 방)에서만 만든다.
@@ -135,10 +201,20 @@ export default function ChatRoom({
   const [pending, setPending] = useState(false);
   // DB에서 대화를 불러오기 전에는 전송을 막는다(불러온 목록이 새 메시지를 덮어쓰는 것 방지).
   const [loaded, setLoaded] = useState(false);
+  // 보드의 전체 미완료 개수. BoardView가 첫 로딩을 마치기 전에는 null이다.
+  const [pendingCount, setPendingCount] = useState<number | null>(null);
+  // 값이 바뀌면 BoardView가 목록을 조용히 다시 불러온다.
+  const [boardKey, setBoardKey] = useState(0);
+  // 응답을 기다리는 중인 에이전트(전송 시점 추정), 마지막 요청이 실패한 에이전트, 회의실에 나타낼 에이전트.
+  const [pendingAgent, setPendingAgent] = useState<AgentId | null>(null);
+  const [errorAgent, setErrorAgent] = useState<AgentId | null>(null);
+  const [meeting, setMeeting] = useState<AgentId[]>([]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
+  // 회의실 연출을 끝내는 타이머
+  const meetingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 서버가 알려 준 '오늘' 날짜와 0시 시각. 자정 경과 확인과 이전 대화 커서에 쓴다.
   const loadedDay = useRef<string | null>(null);
   const todayStart = useRef<string | null>(null);
@@ -146,6 +222,21 @@ export default function ChatRoom({
   const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
   // 조회 요청의 순번. 방을 바꾸거나 다시 불러오면 올라가고, 이전 순번의 응답은 버린다.
   const loadSeq = useRef(0);
+
+  const presence = useMemo(
+    () => buildPresence({ pendingAgent, errorAgent, meeting }),
+    [pendingAgent, errorAgent, meeting],
+  );
+
+  // 언마운트할 때 회의실 타이머를 정리한다.
+  useEffect(() => {
+    return () => {
+      if (meetingTimer.current !== null) {
+        clearTimeout(meetingTimer.current);
+        meetingTimer.current = null;
+      }
+    };
+  }, []);
 
   /**
    * 현재 방의 오늘 대화를 불러온다.
@@ -242,6 +333,25 @@ export default function ChatRoom({
     scrollAnchor.current = null;
   }, [olderEntries]);
 
+  /** 회의실 연출을 즉시 끝낸다. */
+  function clearMeeting() {
+    if (meetingTimer.current !== null) {
+      clearTimeout(meetingTimer.current);
+      meetingTimer.current = null;
+    }
+    setMeeting((current) => (current.length > 0 ? [] : current));
+  }
+
+  /** 회의실 연출을 시작하고, 일정 시간 뒤 자동으로 끝낸다. */
+  function showMeeting(members: AgentId[]) {
+    if (meetingTimer.current !== null) clearTimeout(meetingTimer.current);
+    setMeeting(members);
+    meetingTimer.current = setTimeout(() => {
+      meetingTimer.current = null;
+      setMeeting([]);
+    }, MEETING_DURATION_MS);
+  }
+
   /** 방을 바꾼다. 이전 방의 화면 상태를 비우고, 새 방의 대화는 loadToday가 불러온다. */
   function switchRoom(next: RoomId) {
     // 응답 대기 중에 방을 바꾸면 응답이 다른 방 화면에 붙으므로 막는다.
@@ -259,11 +369,22 @@ export default function ChatRoom({
     setHasMore(false);
     setLoadingOlder(false);
     setOlderError(null);
+    // 이전 방의 오류·회의 표시는 이 방과 무관하다.
+    setErrorAgent(null);
+    clearMeeting();
   }
 
-  function selectNav(item: NavItem) {
-    if (item.room) switchRoom(item.room);
-    setTab(item.tab);
+  /**
+   * 패널 탭을 바꾼다. 보드로 갈 때는 숨겨질 채팅 입력창의 포커스를 풀고(키보드 상태가 남지 않게),
+   * 보드 목록을 최신으로 다시 불러온다.
+   */
+  function changeTab(next: PanelTab) {
+    if (next === "board") {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement) active.blur();
+      setBoardKey((key) => key + 1);
+    }
+    setTab(next);
   }
 
   async function loadOlder() {
@@ -304,19 +425,32 @@ export default function ChatRoom({
     }
   }
 
-  function insertTag(tag: string) {
+  /**
+   * 입력창 앞에 태그를 넣는다. 이미 붙어 있는 태그는 교체한다.
+   * focus: false면 입력창에 포커스를 주지 않는다(맵 캐릭터 탭이 키보드를 띄우지 않게).
+   */
+  function insertTag(tag: string, options: { focus?: boolean } = {}) {
+    const { focus = true } = options;
     setInput((current) => {
-      // 이미 붙어 있는 태그는 교체한다.
       const existing = TAGS.find((t) => current.startsWith(t));
       const rest = existing ? current.slice(existing.length) : current;
       return `${tag} ${rest.trimStart()}`;
     });
-    inputRef.current?.focus();
+    if (focus) inputRef.current?.focus();
+  }
+
+  /** 맵 캐릭터와 대시보드 배지를 탭했을 때. 채팅으로 돌아와 태그만 넣고, 키보드는 띄우지 않는다. */
+  function handleSelectAgent(tag: string) {
+    if (tab !== "chat") setTab("chat");
+    insertTag(tag, { focus: false });
   }
 
   async function send() {
     const content = input.trim();
     if (!content || pending || !loaded) return;
+
+    // 서버 라우팅과 같은 규칙으로 추정한 응답 에이전트. 맵에서 busy로 보여 준다.
+    const target = resolveTargetAgent(content, room);
 
     const userEntry: Entry = { id: nextId.current++, role: "user", content };
     // 문맥은 현재 방에서 불러온 오늘 대화만 보낸다.
@@ -326,8 +460,12 @@ export default function ChatRoom({
     setEntries((current) => [...current, userEntry]);
     setInput("");
     setPending(true);
+    setPendingAgent(target);
+    setErrorAgent(null);
+    clearMeeting();
 
-    const fail = (message: string) =>
+    const fail = (message: string) => {
+      setErrorAgent(target);
       setEntries((current) => [
         ...current.map((e) =>
           e.id === userEntry.id ? { ...e, failed: true } : e,
@@ -339,14 +477,20 @@ export default function ChatRoom({
           failed: true,
         },
       ]);
+    };
 
+    // 401이면 ChatRoom이 통째로 언마운트되므로 보드를 다시 불러올 필요가 없다.
+    let unauthorized = false;
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ room, messages: history }),
       });
-      if (response.status === 401) return onUnauthorized();
+      if (response.status === 401) {
+        unauthorized = true;
+        return onUnauthorized();
+      }
 
       const data = await response.json().catch(() => null);
       if (!response.ok || !data?.reply) {
@@ -362,6 +506,16 @@ export default function ChatRoom({
         const traces = parseDelegations(data.delegations);
         if (traces) reply.delegations = traces;
         setEntries((current) => [...current, reply]);
+
+        // 위임이 있었다면 응답한 에이전트와 위임받은 에이전트가 잠깐 회의실에 모인다.
+        if (traces && traces.length > 0) {
+          const members: AgentId[] = [];
+          if (isAgentId(data.agent)) members.push(data.agent);
+          for (const trace of traces) {
+            if (!members.includes(trace.agent)) members.push(trace.agent);
+          }
+          showMeeting(members);
+        }
       }
     } catch {
       // 연결만 끊기고 서버 작업은 끝났을 수 있다.
@@ -372,6 +526,9 @@ export default function ChatRoom({
       );
     } finally {
       setPending(false);
+      setPendingAgent(null);
+      // 응답이 끝났으니 위임된 add_task 등이 반영된 보드를 조용히 다시 불러온다.
+      if (!unauthorized) setBoardKey((key) => key + 1);
     }
   }
 
@@ -442,156 +599,142 @@ export default function ChatRoom({
     return items;
   }
 
-  // 채팅 UI는 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
-  const chatHidden = tab !== "chat" ? "hidden" : "";
   const defaultAgentLabel = AGENT_LABELS[ROOM_DEFAULT_AGENT[room]];
 
+  // 채팅과 보드는 OfficePanel이 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
   return (
-    <div className="mx-auto flex h-dvh max-w-2xl flex-col">
-      <header className="shrink-0 border-b border-border pt-[env(safe-area-inset-top)]">
-        <div className="px-4 py-3 text-center">
-          <h1 className="text-base font-bold">🥟 만두 오피스 v1</h1>
-          <p className="text-xs text-muted">
-            {tab === "chat"
-              ? `${ROOM_LABELS[room]} · 기본 ${defaultAgentLabel}`
-              : "통합 할 일 보드"}
-          </p>
-        </div>
-      </header>
-
-      <nav className="shrink-0 border-b border-border px-4 py-2" aria-label="화면 전환">
-        <div
-          role="tablist"
-          className="grid grid-cols-3 gap-1 rounded-xl border border-border bg-background p-1"
-        >
-          {NAV_ITEMS.map((item) => {
-            const active =
-              item.tab === tab && (item.room === undefined || item.room === room);
-            // 응답을 기다리는 동안에는 다른 방으로 바꿀 수 없다.
-            const disabled =
-              item.room !== undefined && item.room !== room && pending;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                disabled={disabled}
-                onClick={() => selectNav(item)}
-                className={`h-10 rounded-lg text-sm active:opacity-60 disabled:opacity-40 ${
-                  active
-                    ? "bg-accent font-semibold text-white"
-                    : "text-muted"
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-
-      {tab === "board" && <BoardView onUnauthorized={onUnauthorized} />}
-
-      <main
-        ref={mainRef}
-        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 ${chatHidden}`}
-      >
-        {!loaded && (
-          <p className="mt-16 text-center text-sm text-muted">
-            대화 내역을 불러오는 중…
-          </p>
-        )}
-        {loaded && hasMore && (
-          <div className="mb-4 text-center">
-            <button
-              type="button"
-              onClick={loadOlder}
-              disabled={loadingOlder}
-              className="h-10 rounded-full border border-border bg-surface px-4 text-sm text-muted active:opacity-60 disabled:opacity-40"
-            >
-              {loadingOlder
-                ? "불러오는 중…"
-                : olderEntries.length > 0
-                  ? "더 이전 대화 보기"
-                  : "이전 대화 보기"}
-            </button>
-            {olderError && (
-              <p className="mt-2 text-xs text-red-500" role="alert">
-                {olderError}
-              </p>
-            )}
-          </div>
-        )}
-        {loaded && entries.length === 0 && olderEntries.length === 0 && (
-          <p className="mt-16 text-center text-sm leading-6 text-muted">
-            {room === "dev" ? (
-              <>
-                개발방이에요. 태그 없이 보내면 {defaultAgentLabel}가 답해요.
-                <br />
-                다른 에이전트는 아래 태그로 불러 주세요.
-              </>
-            ) : (
-              <>
-                무엇을 도와드릴까요?
-                <br />
-                태그 없이 보내면 {defaultAgentLabel}이 답하고, 개발 작업은{" "}
-                {ROOM_LABELS.dev}이나 {DEV_TAG} 태그를 이용해 주세요.
-              </>
-            )}
-          </p>
-        )}
-        <ul className="flex flex-col gap-3" aria-live="polite">
-          {renderOlder()}
-          {entries.map((entry) => renderEntry(entry, `today-${entry.id}`))}
-        </ul>
-        {pending && <p className="mt-3 text-sm text-muted">답변을 작성 중…</p>}
-        <div ref={bottomRef} />
-      </main>
-
-      <footer
-        className={`shrink-0 border-t border-border px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] ${chatHidden}`}
-      >
-        {/* 태그가 많아도 줄바꿈 없이 가로로 스크롤한다. */}
-        <div className="-mx-3 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {TAGS.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              onClick={() => insertTag(tag)}
-              className="shrink-0 rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium whitespace-nowrap active:opacity-60"
-            >
-              {tag}
-            </button>
-          ))}
-        </div>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            send();
-          }}
-          className="flex items-end gap-2"
-        >
-          {/* 16px 미만이면 iOS Safari가 포커스할 때 화면을 확대한다. */}
-          <textarea
-            ref={inputRef}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={handleKeyDown}
-            rows={1}
-            placeholder={`${defaultAgentLabel}에게 메시지 입력`}
-            aria-label="메시지 입력"
-            className="field-sizing-content max-h-32 min-h-11 flex-1 resize-none rounded-2xl border border-border bg-surface px-4 py-2.5 text-base leading-6 outline-none focus:border-accent"
+    <OfficeShell
+      dashboard={
+        <>
+          <h1 className="sr-only">만두 오피스</h1>
+          <OfficeDashboardBar
+            pendingTaskCount={pendingCount ?? 0}
+            presence={presence}
+            onClickTasks={() => changeTab("board")}
+            onSelectAgent={handleSelectAgent}
           />
-          <button
-            type="submit"
-            disabled={!input.trim() || pending || !loaded}
-            className="h-11 shrink-0 rounded-2xl bg-accent px-4 font-semibold text-white disabled:opacity-40"
-          >
-            전송
-          </button>
-        </form>
-      </footer>
-    </div>
+        </>
+      }
+      map={<OfficeMap presence={presence} onSelectAgent={handleSelectAgent} />}
+      panel={
+        <OfficePanel
+          tab={tab}
+          onChangeTab={changeTab}
+          room={room}
+          onChangeRoom={switchRoom}
+          roomDisabled={pending}
+          chat={
+            <>
+              <main
+                ref={mainRef}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4"
+              >
+                {!loaded && (
+                  <p className="mt-16 text-center text-sm text-muted">
+                    대화 내역을 불러오는 중…
+                  </p>
+                )}
+                {loaded && hasMore && (
+                  <div className="mb-4 text-center">
+                    <button
+                      type="button"
+                      onClick={loadOlder}
+                      disabled={loadingOlder}
+                      className="h-10 rounded-full border border-border bg-surface px-4 text-sm text-muted active:opacity-60 disabled:opacity-40"
+                    >
+                      {loadingOlder
+                        ? "불러오는 중…"
+                        : olderEntries.length > 0
+                          ? "더 이전 대화 보기"
+                          : "이전 대화 보기"}
+                    </button>
+                    {olderError && (
+                      <p className="mt-2 text-xs text-red-500" role="alert">
+                        {olderError}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {loaded && entries.length === 0 && olderEntries.length === 0 && (
+                  <p className="mt-16 text-center text-sm leading-6 text-muted">
+                    {room === "dev" ? (
+                      <>
+                        개발방이에요. 태그 없이 보내면 {defaultAgentLabel}가 답해요.
+                        <br />
+                        다른 에이전트는 아래 태그로 불러 주세요.
+                      </>
+                    ) : (
+                      <>
+                        무엇을 도와드릴까요?
+                        <br />
+                        태그 없이 보내면 {defaultAgentLabel}이 답하고, 개발 작업은{" "}
+                        {ROOM_LABELS.dev}이나 {DEV_TAG} 태그를 이용해 주세요.
+                      </>
+                    )}
+                  </p>
+                )}
+                <ul className="flex flex-col gap-3" aria-live="polite">
+                  {renderOlder()}
+                  {entries.map((entry) => renderEntry(entry, `today-${entry.id}`))}
+                </ul>
+                {pending && (
+                  <p className="mt-3 text-sm text-muted">답변을 작성 중…</p>
+                )}
+                <div ref={bottomRef} />
+              </main>
+
+              <footer className="shrink-0 border-t border-border px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] group-data-[kb=true]/shell:pb-3">
+                {/* 태그가 많아도 줄바꿈 없이 가로로 스크롤한다. */}
+                <div className="-mx-3 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {TAGS.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => insertTag(tag)}
+                      className="shrink-0 rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium whitespace-nowrap active:opacity-60"
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    send();
+                  }}
+                  className="flex items-end gap-2"
+                >
+                  {/* 16px 미만이면 iOS Safari가 포커스할 때 화면을 확대한다. */}
+                  <textarea
+                    ref={inputRef}
+                    value={input}
+                    onChange={(event) => setInput(event.target.value)}
+                    onKeyDown={handleKeyDown}
+                    rows={1}
+                    placeholder={`${defaultAgentLabel}에게 메시지 입력`}
+                    aria-label="메시지 입력"
+                    className="field-sizing-content max-h-32 min-h-11 flex-1 resize-none rounded-2xl border border-border bg-surface px-4 py-2.5 text-base leading-6 outline-none focus:border-accent"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!input.trim() || pending || !loaded}
+                    className="h-11 shrink-0 rounded-2xl bg-accent px-4 font-semibold text-white disabled:opacity-40"
+                  >
+                    전송
+                  </button>
+                </form>
+              </footer>
+            </>
+          }
+          board={
+            <BoardView
+              onUnauthorized={onUnauthorized}
+              onPendingChange={setPendingCount}
+              refreshKey={boardKey}
+            />
+          }
+        />
+      }
+    />
   );
 }
