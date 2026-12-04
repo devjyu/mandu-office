@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { TASK_CATEGORIES, type TaskCategory } from "@/lib/chat";
 import type { TaskRow } from "@/lib/supabase";
 
@@ -53,11 +53,25 @@ function errorOf(data: Record<string, unknown> | null, status: number): string {
     : `요청에 실패했습니다. (${status})`;
 }
 
+export interface BoardViewProps {
+  onUnauthorized: () => void;
+  /**
+   * 전체 미완료 개수(필터 무관). 로딩이 성공한 뒤에만 호출한다.
+   * 목록이 바뀔 때마다(완료 체크, 추가, 삭제, 재조회) 다시 호출된다.
+   */
+  onPendingChange?: (count: number) => void;
+  /**
+   * 값이 바뀌면 로딩 UI 없이 목록을 다시 불러온다.
+   * 마운트 때는 기존 조회 1회만 한다.
+   */
+  refreshKey?: number;
+}
+
 export default function BoardView({
   onUnauthorized,
-}: {
-  onUnauthorized: () => void;
-}) {
+  onPendingChange,
+  refreshKey,
+}: BoardViewProps) {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -71,9 +85,38 @@ export default function BoardView({
   const [due, setDue] = useState("");
   const [adding, setAdding] = useState(false);
 
+  // 최신 콜백/상태를 effect 의존성 없이 읽기 위한 ref들.
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  const onPendingChangeRef = useRef(onPendingChange);
+  const loadedRef = useRef(false);
+  useEffect(() => {
+    onUnauthorizedRef.current = onUnauthorized;
+    onPendingChangeRef.current = onPendingChange;
+    loadedRef.current = loaded;
+  });
+
+  // 조회 순번. 새 조회가 시작되면 올라가고, 오래된 조용한 재조회 응답은 버린다.
+  const fetchSeq = useRef(0);
+  // 추가/토글/삭제 요청의 진행 수와 변경 버전. 조용한 재조회가 이들을 덮어쓰지 않게 한다.
+  const mutationInflight = useRef(0);
+  const mutationVersion = useRef(0);
+  const prevRefreshKey = useRef(refreshKey);
+
+  function beginMutation() {
+    mutationInflight.current += 1;
+    mutationVersion.current += 1;
+  }
+
+  function endMutation() {
+    mutationInflight.current -= 1;
+    mutationVersion.current += 1;
+  }
+
   // 탭에 들어올 때마다(마운트) 최신 목록을 불러온다.
   useEffect(() => {
     let cancelled = false;
+    // 진행 중이던 조용한 재조회 응답을 무효로 만든다.
+    fetchSeq.current += 1;
 
     async function load() {
       setLoaded(false);
@@ -109,6 +152,53 @@ export default function BoardView({
     };
   }, [onUnauthorized, reloadKey]);
 
+  // refreshKey가 바뀌면 로딩 UI 없이 조용히 다시 불러온다. 첫 마운트에서는 아무것도 하지 않는다.
+  useEffect(() => {
+    if (prevRefreshKey.current === refreshKey) return;
+    prevRefreshKey.current = refreshKey;
+
+    // 초기 로딩 중이면 그 응답이 곧 최신 목록이다.
+    if (!loadedRef.current) return;
+    // 추가/토글/삭제가 진행 중이면 덮어쓰지 않도록 건너뛴다.
+    if (mutationInflight.current > 0) return;
+
+    let cancelled = false;
+    const seq = (fetchSeq.current += 1);
+    const version = mutationVersion.current;
+    const isStale = () =>
+      cancelled ||
+      seq !== fetchSeq.current ||
+      version !== mutationVersion.current;
+
+    async function refresh() {
+      try {
+        const { response, data } = await request("/api/tasks");
+        if (isStale()) return;
+        if (response.status === 401) {
+          onUnauthorizedRef.current();
+          return;
+        }
+        // 실패하면 기존 목록을 그대로 둔다.
+        if (!response.ok || !Array.isArray(data?.tasks)) return;
+        setTasks(sortTasks(parseTasks(data.tasks)));
+        setLoadError(null);
+      } catch {
+        // 조용한 재조회라 오류를 표시하지 않는다.
+      }
+    }
+
+    refresh();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+
+  // 로딩이 성공한 뒤, 전체 미완료 개수를 부모에게 알린다(필터와 무관).
+  useEffect(() => {
+    if (!loaded || loadError) return;
+    onPendingChangeRef.current?.(tasks.filter((t) => !t.is_completed).length);
+  }, [tasks, loaded, loadError]);
+
   function markBusy(key: string, on: boolean) {
     setBusy((current) => {
       const next = new Set(current);
@@ -131,6 +221,7 @@ export default function BoardView({
 
     setAdding(true);
     setError(null);
+    beginMutation();
     try {
       const dueDate = due.trim();
       const { response, data } = await request("/api/tasks", {
@@ -157,6 +248,7 @@ export default function BoardView({
     } catch {
       setError("네트워크 연결을 확인해 주세요. 추가되지 않았을 수 있어요.");
     } finally {
+      endMutation();
       setAdding(false);
     }
   }
@@ -167,6 +259,7 @@ export default function BoardView({
 
     markBusy(key, true);
     setError(null);
+    beginMutation();
     try {
       const { response, data } = await request("/api/tasks", {
         method: "PATCH",
@@ -186,6 +279,7 @@ export default function BoardView({
     } catch {
       setError("네트워크 연결을 확인해 주세요. 상태가 바뀌지 않았을 수 있어요.");
     } finally {
+      endMutation();
       markBusy(key, false);
     }
   }
@@ -197,6 +291,7 @@ export default function BoardView({
 
     markBusy(key, true);
     setError(null);
+    beginMutation();
     try {
       const { response, data } = await request(
         `/api/tasks?id=${encodeURIComponent(key)}`,
@@ -213,6 +308,7 @@ export default function BoardView({
     } catch {
       setError("네트워크 연결을 확인해 주세요. 삭제되지 않았을 수 있어요.");
     } finally {
+      endMutation();
       markBusy(key, false);
     }
   }
