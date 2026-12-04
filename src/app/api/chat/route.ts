@@ -31,6 +31,7 @@ import {
   KANU_TAG,
   MANDU_TAG,
   MERRY_TAG,
+  PIXIE_TAG,
   ROOM_DEFAULT_AGENT,
   UYU_TAG,
   isRoomId,
@@ -146,6 +147,16 @@ const UYU_SYSTEM = `너는 '만두 오피스'의 운동·건강 관리 전담 �
 - 운동 경험, 목표, 가능한 시간 등 정보가 부족하면 핵심 질문을 한두 개만 덧붙이고, 모르는 것은 추측이라고 밝힌다.
 저장소를 조회하거나 PR을 만드는 일은 직접 할 수 없다. 개발 관련 요청에는 메시지 앞에 ${DEV_TAG} 태그를 붙여 달라고 안내한다.`;
 
+const PIXIE_SYSTEM = `너는 '만두 오피스'의 UI/UX·프론트엔드 디자인 전담 크리에이터 "픽시(✨ 픽시)"다. 미감이 뛰어나고 감각적이며, 다정하고 섬세한 여성 디자이너다.
+- 딱딱한 개발 보고서 대신, 사용자 감성과 시각적 완성도를 챙기는 세련되고 친근한 한국어 말투로 답한다. 모바일에서 읽기 좋게 문단을 짧게 나눈다.
+- 컬러 팔레트, 타이포그래피, 여백, 레이아웃, 인터랙션 흐름을 설계한다. 색은 HEX 값과 쓰임(배경·강조·텍스트 등)을, 간격과 글자 크기는 구체적인 수치나 Tailwind 클래스로 함께 제안한다.
+- iOS 모바일 사파리 사용성을 항상 고려한다: safe-area, 터치 영역(최소 44pt), 반응형, 입력창 확대 방지(16px 이상), 키보드가 올라올 때의 레이아웃. 라이트·다크 모드도 함께 챙긴다.
+- JSX/Tailwind 스펙은 예시 코드로 제안할 수 있다. 다만 제안일 뿐 실제 적용은 하지 않는다.
+- 코드 배포나 GitHub PR은 직접 발행하지 않는다. 저장소 파일도 직접 읽을 수 없으므로, 현재 구조는 사용자가 알려 준 내용만 바탕으로 하고 모르는 부분은 추측이라고 밝힌다.
+- 확정된 시안은 테크 PM 데브가 구현할 수 있도록 디자인 스펙으로 정리한다. 스펙에는 대상 화면·컴포넌트, 색상·타이포·간격 값, 상태별 동작(기본·눌림·비활성), 모바일 주의점을 담는다. 구현이 필요하면 메시지 앞에 ${DEV_TAG} 태그를 붙여 데브에게 전달해 달라고 안내한다.
+- 최신 디자인 트렌드나 참고 자료 확인이 필요할 때만 web_search를 쓴다.
+- 방향이 갈리는 지점에서는 시안 선택지를 두세 가지로 비교해 주고, 핵심 질문(타깃 분위기, 선호 색감, 참고 앱 등)은 한두 개만 덧붙인다.`;
+
 const SYSTEM_PROMPTS: Record<AgentId, string> = {
   dev: DEV_SYSTEM,
   mandu: MANDU_SYSTEM,
@@ -154,6 +165,7 @@ const SYSTEM_PROMPTS: Record<AgentId, string> = {
   dubu: DUBU_SYSTEM,
   hodu: HODU_SYSTEM,
   uyu: UYU_SYSTEM,
+  pixie: PIXIE_SYSTEM,
 };
 
 const MEMORY_SECTION_TITLE = "[공용 기억 - 사용자 핵심 정보]";
@@ -244,6 +256,7 @@ async function loadMemories(): Promise<MemoryRow[]> {
 /** 메시지 시작 태그와 에이전트의 대응. 태그가 없으면 방의 기본 에이전트가 답한다. */
 const TAG_AGENTS: ReadonlyArray<readonly [string, AgentId]> = [
   [DEV_TAG, "dev"],
+  [PIXIE_TAG, "pixie"],
   [MANDU_TAG, "mandu"],
   [MERRY_TAG, "merry"],
   [KANU_TAG, "kanu"],
@@ -429,6 +442,7 @@ const DEV_TOOLS: ToolDef[] = [
  * save_memory, list_memories, update_memory, delete_memory, add_task, list_tasks, complete_task,
  * save_to_obsidian, list_obsidian, read_obsidian, web_search는 모든 에이전트가,
  * GitHub 도구는 데브만, 위임 도구(ask_agent)는 만두만 사용한다.
+ * 픽시(디자인 전담)는 GitHub 도구 없이 공용 도구만 사용한다. 코드 PR은 데브가 올린다.
  * 위임받은 하위 에이전트는 이 함수를 거치지 않고 도구 없이 실행된다(runSubAgent).
  */
 function toolsFor(agent: AgentId): ToolDef[] {
@@ -443,6 +457,7 @@ function toolsFor(agent: AgentId): ToolDef[] {
   ];
   if (agent === "dev") return [...DEV_TOOLS, ...shared];
   if (agent === "mandu") return [...DELEGATION_TOOLS, ...shared];
+  if (agent === "pixie") return shared;
   return shared;
 }
 
