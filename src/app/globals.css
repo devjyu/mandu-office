@@ -1,12 +1,12 @@
 @import "tailwindcss";
 
 :root {
-  --background: #fffaf3;
-  --foreground: #231d18;
+  --background: #fff8f0;
+  --foreground: #3b2f2a;
   --surface: #ffffff;
-  --border: #eadfd1;
-  --muted: #84776a;
-  --accent: #b4531f;
+  --border: #e8d5be;
+  --muted: #8c7b70;
+  --accent: #ff8a65;
 
   /* 오피스룸: 공간·상태 */
   --floor: #f6e9d8;
@@ -72,12 +72,12 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #171412;
-    --foreground: #f1ebe4;
-    --surface: #24201c;
-    --border: #3a332c;
-    --muted: #a89b8d;
-    --accent: #c9642c;
+    --background: #1e1a17;
+    --foreground: #f5ede4;
+    --surface: #262120;
+    --border: #3a312b;
+    --muted: #a89a8e;
+    --accent: #ff9c7a;
 
     --floor: #2a2420;
     --wall: #3a312b;
