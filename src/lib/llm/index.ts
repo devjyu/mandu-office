@@ -36,6 +36,7 @@ export function newRunDeadline(): number {
 /** 에이전트별 모델 지정 환경변수. 값 형식은 `provider:모델ID`(예: openai:<모델 ID>). */
 const MODEL_ENV: Record<AgentId, string> = {
   dev: "DEV_MODEL",
+  pixie: "PIXIE_MODEL",
   mandu: "MANDU_MODEL",
   merry: "MERRY_MODEL",
   kanu: "KANU_MODEL",
@@ -50,6 +51,7 @@ const MODEL_ENV: Record<AgentId, string> = {
  */
 const FALLBACK_ENV: Record<AgentId, string> = {
   dev: "DEV_FALLBACK_MODEL",
+  pixie: "PIXIE_FALLBACK_MODEL",
   mandu: "MANDU_FALLBACK_MODEL",
   merry: "MERRY_FALLBACK_MODEL",
   kanu: "KANU_FALLBACK_MODEL",
