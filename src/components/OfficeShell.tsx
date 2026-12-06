@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 export interface OfficeShellProps {
   /** 상단 미니 대시보드 바. 높이는 셸이 --dash-h로 고정한다. */
@@ -27,6 +33,20 @@ const NON_TEXT_INPUT_TYPES = new Set([
 
 /** 키보드 해제 판정 지연(ms). 입력창 사이를 오갈 때 맵이 깜빡이지 않게 한다. */
 const FOCUS_OUT_DELAY_MS = 80;
+
+/** 기본(데스크톱 포함, 키보드 닫힘) 셸 높이. 키보드가 열린 동안만 visualViewport 높이로 덮어쓴다. */
+const SHELL_HEIGHT = "100dvh";
+
+/**
+ * 셸은 항상 뷰포트에 고정한다. 바깥 래퍼나 콘텐츠(채팅 내역) 높이에 영향받지 않도록
+ * 클래스가 아닌 인라인 style로 지정한다. (dvh 미지원 브라우저는 height가 무시되고 inset: 0이 채운다.)
+ */
+const SHELL_STYLE: CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  width: "100vw",
+  height: SHELL_HEIGHT,
+};
 
 function isEditable(element: Element | null): boolean {
   if (!(element instanceof HTMLElement)) return false;
@@ -102,8 +122,8 @@ export default function OfficeShell({
     };
   }, []);
 
-  // 키보드가 올라와 있는 동안만 visualViewport 높이로 셸 높이를 제어한다.
-  // 기본 상태(데스크톱 포함)는 fixed inset-0이 화면 끝까지 채운다.
+  // 키보드가 올라와 있는 동안만 visualViewport 높이로 셸 높이를 덮어쓴다.
+  // 높이가 명시되면 inset의 bottom:0은 무시되므로 bottom을 따로 건드릴 필요가 없다.
   useEffect(() => {
     if (!isKb) return;
     const root = rootRef.current;
@@ -112,8 +132,6 @@ export default function OfficeShell({
 
     const sync = () => {
       root.style.setProperty("--app-h", `${viewport.height}px`);
-      // inset-0의 bottom:0 대신 visualViewport 높이를 쓴다.
-      root.style.bottom = "auto";
       root.style.height = `${viewport.height}px`;
       window.scrollTo(0, 0);
     };
@@ -123,8 +141,8 @@ export default function OfficeShell({
     return () => {
       viewport.removeEventListener("resize", sync);
       root.style.removeProperty("--app-h");
-      root.style.removeProperty("height");
-      root.style.removeProperty("bottom");
+      // React는 변하지 않은 style prop을 다시 쓰지 않으므로 기본 높이로 직접 되돌린다.
+      root.style.height = SHELL_HEIGHT;
     };
   }, [isKb]);
 
@@ -132,27 +150,34 @@ export default function OfficeShell({
     <div
       ref={rootRef}
       data-kb={isKb ? "true" : "false"}
-      className={`group/shell fixed inset-0 grid w-full grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:grid-cols-[minmax(0,1fr)_clamp(380px,40%,480px)] lg:grid-rows-[auto_minmax(0,1fr)]${className ? ` ${className}` : ""}`}
+      style={SHELL_STYLE}
+      className={`group/shell flex flex-col overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]${className ? ` ${className}` : ""}`}
     >
-      <header className="h-[calc(var(--dash-h)+env(safe-area-inset-top))] border-b border-wall bg-surface pt-[env(safe-area-inset-top)] lg:col-span-2">
+      <header className="h-[calc(var(--dash-h)+env(safe-area-inset-top))] shrink-0 border-b border-wall bg-surface pt-[env(safe-area-inset-top)]">
         {dashboard}
       </header>
       {/*
-        모바일(< lg)만 --map-h 고정 높이를 쓴다(max-lg). 데스크톱에는 높이 규칙이 없고
-        그리드 셀(minmax(0,1fr) 행) 전체를 lg:h-full로 채운다.
+        본문 영역: 헤더를 뺀 나머지 높이 전체(flex-1 min-h-0).
+        데스크톱은 가로(맵 + 패널), 모바일은 세로(맵 + 패널)로 배치한다.
       */}
-      <section
-        aria-label="오피스룸 맵"
-        className="@container/map relative overflow-hidden border-b border-wall bg-floor transition-[height] duration-200 ease-out motion-reduce:transition-none max-lg:h-[var(--map-h)] max-lg:group-data-[kb=true]/shell:h-[var(--map-h-kb)] lg:h-full lg:min-h-0 lg:border-b-0"
-      >
-        {map}
-      </section>
-      <section
-        aria-label="대화와 보드"
-        className="min-h-0 overflow-hidden bg-surface lg:border-l lg:border-wall"
-      >
-        {panel}
-      </section>
+      <div className="flex min-h-0 w-full flex-1 flex-col lg:flex-row">
+        {/*
+          모바일(< lg)만 --map-h 고정 높이를 쓴다(max-lg). 데스크톱은 남은 가로폭(lg:flex-1)과
+          본문 전체 높이(lg:h-full lg:min-h-0)를 채운다. lg:min-w-0은 맵 내용이 패널을 밀지 않게 한다.
+        */}
+        <section
+          aria-label="오피스룸 맵"
+          className="@container/map relative overflow-hidden border-b border-wall bg-floor transition-[height] duration-200 ease-out motion-reduce:transition-none max-lg:h-[var(--map-h)] max-lg:shrink-0 max-lg:group-data-[kb=true]/shell:h-[var(--map-h-kb)] lg:h-full lg:min-h-0 lg:min-w-0 lg:flex-1 lg:border-b-0"
+        >
+          {map}
+        </section>
+        <section
+          aria-label="대화와 보드"
+          className="min-h-0 flex-1 overflow-hidden bg-surface lg:h-full lg:w-[clamp(380px,40%,480px)] lg:flex-none lg:shrink-0 lg:border-l lg:border-wall"
+        >
+          {panel}
+        </section>
+      </div>
     </div>
   );
 }
