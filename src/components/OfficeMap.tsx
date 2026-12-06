@@ -75,14 +75,14 @@ const SLOT_ORDER: readonly AgentId[] = [
 
 /** 데스크 앉는 자리 */
 const DESKS: Record<AgentId, Point> = {
-  mandu: [15.2, 29.5],
-  hodu: [27.7, 29.5],
-  uyu: [40.2, 29.5],
-  dev: [61.0, 29.5],
-  kanu: [15.2, 48.0],
-  dubu: [27.7, 48.0],
-  pixie: [40.2, 48.0],
-  merry: [61.0, 48.0],
+  mandu: [15.6, 30.8],
+  hodu: [28.0, 30.8],
+  uyu: [40.5, 30.8],
+  dev: [61.2, 30.8],
+  kanu: [15.6, 48.8],
+  dubu: [28.0, 48.8],
+  pixie: [40.5, 48.8],
+  merry: [61.2, 48.8],
 };
 
 /** MANDU MEETING 원탁 8석. SLOT_ORDER 순서대로 배정한다. */
@@ -97,27 +97,30 @@ const MEET_SEATS: readonly Point[] = [
   [80.5, 47.5],
 ];
 
-/** 도넛 방석 8자리. SLOT_ORDER 순서대로 배정한다. */
+/**
+ * 도넛 방석 8자리(원형 러그 위 실제 중심). SLOT_ORDER 순서대로 배정한다.
+ * mandu 핑크, hodu 노랑, uyu 보라, dev 연두, kanu 하늘, dubu 빨강, pixie 남색, merry 연보라 방석.
+ */
 const NAPS: readonly Point[] = [
-  [39.5, 73.0],
-  [42.6, 70.0],
-  [46.3, 69.2],
-  [50.5, 69.2],
-  [54.5, 69.2],
-  [58.4, 70.0],
-  [61.5, 73.0],
-  [50.5, 79.5],
+  [40.8, 72.5],
+  [46.5, 68.5],
+  [53.2, 68.5],
+  [59.2, 72.5],
+  [40.2, 80.5],
+  [46.2, 83.5],
+  [53.5, 83.5],
+  [59.8, 80.5],
 ];
 
-/** (추정) 모니터는 앉는 자리보다 위쪽에 있다. 데스크 글로우의 중심 오프셋(%p). */
-const MONITOR_OFFSET: Point = [0, -9];
+/** 모니터는 앉는 자리보다 위쪽에 있다. 데스크 글로우의 중심 오프셋(%p). */
+const MONITOR_OFFSET: Point = [0, -7.5];
 
-/** (추정) 회의실 간판 부근의 램프 위치 */
-const MEET_LAMP: Point = [88.1, 28];
+/** 회의실 간판 부근의 램프 위치 */
+const MEET_LAMP: Point = [87.5, 21.5];
 
-/** 스프라이트 너비(맵 너비 대비 %)와 최소 히트 영역(px) */
-const SPRITE_W_PCT = 7;
-const SPRITE_MIN_PX = 44;
+/** 스프라이트 너비(맵 너비 대비 %)와 최소 너비(px) */
+const SPRITE_W_PCT = 4.8;
+const SPRITE_MIN_PX = 34;
 
 /** 말풍선이 있는 스프라이트가 다른 캐릭터에 가리지 않게 올리는 z-index 가산값 */
 const BUBBLE_Z_BOOST = 1000;
