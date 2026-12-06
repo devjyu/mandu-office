@@ -100,13 +100,14 @@ const MEET_SEATS: readonly Point[] = [
 /**
  * 도넛 방석 8자리(원형 러그 위 실제 중심). SLOT_ORDER 순서대로 배정한다.
  * mandu 핑크, hodu 노랑, uyu 보라, dev 연두, kanu 하늘, dubu 빨강, pixie 남색, merry 연보라 방석.
+ * mandu/kanu는 명찰이 겹치지 않게 위아래로 살짝 벌려 둔 값이다.
  */
 const NAPS: readonly Point[] = [
-  [40.8, 72.5],
+  [40.8, 71.0],
   [46.5, 68.5],
   [53.2, 68.5],
   [59.2, 72.5],
-  [40.2, 80.5],
+  [39.8, 82.0],
   [46.2, 83.5],
   [53.5, 83.5],
   [59.8, 80.5],
@@ -448,7 +449,8 @@ function AgentSprite({ id, status, place, x, y, bubble, onSelect }: SpriteProps)
           aria-hidden="true"
           draggable={false}
           onError={() => setFailed(true)}
-          className="pixel h-full w-full select-none"
+          // 상자(정사각) 안에서 원본 비율을 유지하고, 발바닥은 하단 기준점에 붙인다.
+          className="pixel h-full w-full select-none object-contain object-bottom"
           style={{ transform: facing === "left" ? "scaleX(-1)" : undefined }}
         />
       )}
