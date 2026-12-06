@@ -73,16 +73,16 @@ const SLOT_ORDER: readonly AgentId[] = [
 
 /* ── 좌표 (배경 이미지 room-bg.png 기준 %). 보정은 ?debug=1 토스트로 한다. ── */
 
-/** 데스크 앉는 자리 */
+/** 데스크 앉는 자리(의자 정중앙) */
 const DESKS: Record<AgentId, Point> = {
-  mandu: [15.6, 30.8],
-  hodu: [28.0, 30.8],
-  uyu: [40.5, 30.8],
-  dev: [61.2, 30.8],
-  kanu: [15.6, 48.8],
-  dubu: [28.0, 48.8],
-  pixie: [40.5, 48.8],
-  merry: [61.2, 48.8],
+  mandu: [15.6, 35.2],
+  hodu: [28.0, 35.2],
+  uyu: [40.5, 35.2],
+  dev: [61.2, 35.2],
+  kanu: [15.6, 53.2],
+  dubu: [28.0, 53.2],
+  pixie: [40.5, 53.2],
+  merry: [61.2, 53.2],
 };
 
 /** MANDU MEETING 원탁 8석. SLOT_ORDER 순서대로 배정한다. */
@@ -113,8 +113,8 @@ const NAPS: readonly Point[] = [
   [59.8, 80.5],
 ];
 
-/** 모니터는 앉는 자리보다 위쪽에 있다. 데스크 글로우의 중심 오프셋(%p). */
-const MONITOR_OFFSET: Point = [0, -7.5];
+/** 모니터는 앉는 자리(의자)보다 위쪽에 있다. 데스크 글로우의 중심 오프셋(%p). */
+const MONITOR_OFFSET: Point = [0, -11.5];
 
 /** 회의실 간판 부근의 램프 위치 */
 const MEET_LAMP: Point = [87.5, 21.5];
