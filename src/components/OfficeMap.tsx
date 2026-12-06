@@ -34,7 +34,7 @@ export interface OfficeMapProps {
 
 export type AgentPlace = "desk" | "rest" | "meeting";
 
-/** 맵에 표시하는 순서. 데스크는 행 우선(2열)으로 배치한다. 재정렬하면 오탭이 생기니 고정한다. */
+/** 맵에 표시하는 순서. 재정렬하면 오탭이 생기니 고정한다. */
 const MAP_ORDER = [
   "mandu",
   "dev",
@@ -67,6 +67,14 @@ const TAP_BUBBLE_MS = 1200;
 /** 말풍선 동시 노출 상한 */
 const MOBILE_BUBBLE_LIMIT = 2;
 const DESKTOP_BUBBLE_LIMIT = 4;
+
+/** 배경 이미지 가로세로비(16:10). 프레임 크기 계산에 쓴다. */
+const MAP_ASPECT = 1.6;
+
+const FRAME_STYLE: CSSProperties = {
+  width: `min(100cqw, calc(100cqh * ${MAP_ASPECT}))`,
+  aspectRatio: String(MAP_ASPECT),
+};
 
 const AGENT_TAG: Record<AgentId, string> = {
   dev: DEV_TAG,
@@ -160,37 +168,16 @@ function bubbleVisibility(rank: number): string {
   return "hidden";
 }
 
-type BubbleV = "above" | "below";
 type BubbleH = "start" | "center" | "end";
 
-/** 가장자리에서 잘리지 않도록 위치에 따라 말풍선 방향과 정렬을 정한다. */
-function bubblePos(
-  place: AgentPlace,
-  id: AgentId,
-): { v: BubbleV; h: BubbleH } {
-  if (place === "desk") {
-    const index = MAP_ORDER.findIndex((agent) => agent === id);
-    return { v: index < 2 ? "below" : "above", h: index % 2 === 0 ? "start" : "center" };
-  }
-  if (place === "rest") {
-    const index = MAP_ORDER.findIndex((agent) => agent === id);
-    const last = MAP_ORDER.length - 1;
-    return {
-      v: "above",
-      h: index === 0 ? "start" : index === last ? "end" : "center",
-    };
-  }
-  const seat = SEAT_IDS.indexOf(id);
-  return {
-    v: seat < 2 ? "below" : "above",
-    h: seat % 2 === 1 ? "end" : "center",
-  };
+/** 칩 한 줄의 양 끝에서 말풍선이 잘리지 않도록 정렬을 정한다. */
+function bubbleAlign(id: AgentId): BubbleH {
+  const index = MAP_ORDER.findIndex((agent) => agent === id);
+  const last = MAP_ORDER.length - 1;
+  if (index === 0) return "start";
+  if (index === last) return "end";
+  return "center";
 }
-
-const BUBBLE_V: Record<BubbleV, string> = {
-  above: "bottom-full mb-1.5",
-  below: "top-full mt-1.5",
-};
 
 const BUBBLE_H: Record<BubbleH, string> = {
   start: "left-0",
@@ -198,15 +185,10 @@ const BUBBLE_H: Record<BubbleH, string> = {
   end: "right-0",
 };
 
-const TAIL_V: Record<BubbleV, string> = {
-  above: "-bottom-[3px] border-b border-r",
-  below: "-top-[3px] border-l border-t",
-};
-
 const TAIL_H: Record<BubbleH, string> = {
-  start: "left-[19px] lg:left-[25px]",
+  start: "left-5",
   center: "left-1/2 -translate-x-1/2",
-  end: "right-[19px] lg:right-[25px]",
+  end: "right-5",
 };
 
 const DOT_STYLE: Record<AgentStatus, string> = {
@@ -248,161 +230,59 @@ function describe(id: AgentId, status: AgentStatus, place: AgentPlace): string {
   return `${splitLabel(id).name} 멘션하기, ${STATUS_TEXT[status]}, ${PLACE_TEXT[place]}`;
 }
 
-interface AvatarProps {
-  id: AgentId;
-  place: AgentPlace;
-  status: AgentStatus;
-  bubble?: BubbleInfo;
-  onSelect: (id: AgentId) => void;
-}
-
-/** 맵 위의 캐릭터 버튼과 말풍선 */
-function Avatar({ id, place, status, bubble, onSelect }: AvatarProps) {
-  const { emoji } = splitLabel(id);
-  const pos = bubblePos(place, id);
-  return (
-    <div className="relative size-11 lg:size-14">
-      <button
-        type="button"
-        aria-label={describe(id, status, place)}
-        // 키보드가 올라와 있을 때 입력창 포커스가 빠지지 않게 한다.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => onSelect(id)}
-        className={`relative grid size-11 touch-manipulation select-none place-items-center rounded-full transition-transform duration-100 [-webkit-tap-highlight-color:transparent] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none lg:size-14 ${
-          status === "error" ? "ring-2 ring-status-error" : ""
-        }`}
-      >
-        <span
-          aria-hidden="true"
-          className="text-[28px] leading-none lg:text-[34px]"
-        >
-          {emoji}
-        </span>
-        <StatusDot status={status} position="bottom-0.5 right-0.5" />
-        {place === "rest" && (
-          <span
-            aria-hidden="true"
-            className="absolute -top-0.5 right-0 text-[10px] font-bold leading-none text-muted motion-safe:animate-pulse"
-          >
-            Zz
-          </span>
-        )}
-      </button>
-      {bubble && (
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute z-20 w-max max-w-[120px] rounded-xl border border-wall bg-surface px-2 py-1 text-[11px] leading-tight text-foreground shadow-sm ${bubbleVisibility(bubble.rank)} ${BUBBLE_V[pos.v]} ${BUBBLE_H[pos.h]}`}
-        >
-          <span className="block truncate">{bubble.text}</span>
-          <span
-            className={`absolute size-1.5 rotate-45 border-wall bg-surface ${TAIL_V[pos.v]} ${TAIL_H[pos.h]}`}
-          />
-        </div>
-      )}
-    </div>
-  );
-}
-
-interface CellProps {
+interface ChipProps {
   id: AgentId;
   presence?: AgentPresence;
   bubble?: BubbleInfo;
   onSelect: (id: AgentId) => void;
 }
 
-/** 개인 데스크. 러그는 에이전트가 자리를 비워도 항상 보인다. */
-function DeskCell({ id, presence, bubble, onSelect }: CellProps) {
+/**
+ * 맵 위의 임시 에이전트 칩과 말풍선.
+ * 좌표 배치와 스프라이트는 다음 PR에서 이 칩을 대체한다.
+ */
+function AgentChip({ id, presence, bubble, onSelect }: ChipProps) {
   const status = presence?.status ?? "idle";
   const place = getPlace(presence, id);
-  const atDesk = place === "desk";
+  const { emoji, name } = splitLabel(id);
+  const align = bubbleAlign(id);
   return (
     <div
       style={rugStyle(id)}
-      className={`relative flex items-center justify-center gap-1 rounded-xl ${
-        atDesk && status === "busy" ? "rug-glow" : ""
-      } ${bubble ? "z-10" : ""}`}
+      className={`relative min-w-0 ${bubble ? "z-10" : ""}`}
     >
-      <RugLayer rounded="rounded-xl" />
-      {atDesk && (
-        <Avatar
-          id={id}
-          place={place}
-          status={status}
-          bubble={bubble}
-          onSelect={onSelect}
-        />
-      )}
-      <span className="relative hidden text-[11px] font-semibold leading-none text-foreground @md/map:block">
-        {splitLabel(id).name}
-      </span>
-      {atDesk && status === "busy" && (
+      <button
+        type="button"
+        aria-label={describe(id, status, place)}
+        // 키보드가 올라와 있을 때 입력창 포커스가 빠지지 않게 한다.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onSelect(id)}
+        className={`relative flex h-11 w-full touch-manipulation select-none items-center justify-center gap-1 rounded-lg border border-wall bg-surface/90 px-1 text-[11px] font-semibold leading-none text-foreground shadow-sm transition-transform duration-100 [-webkit-tap-highlight-color:transparent] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none ${
+          status === "error" ? "ring-2 ring-status-error" : ""
+        } ${status === "busy" ? "rug-glow" : ""}`}
+      >
         <span
           aria-hidden="true"
-          className="absolute bottom-0.5 right-1 hidden text-sm leading-none @md/map:block"
+          className="text-[22px] leading-none lg:text-[24px]"
         >
-          💻
+          {emoji}
         </span>
-      )}
-    </div>
-  );
-}
-
-/** 휴식 방석 한 칸. 에이전트마다 고정 칸을 가진다. */
-function RestCell({ id, presence, bubble, onSelect }: CellProps) {
-  const status = presence?.status ?? "idle";
-  const place = getPlace(presence, id);
-  return (
-    <div className={`relative grid place-items-center ${bubble ? "z-10" : ""}`}>
-      <span
-        aria-hidden="true"
-        className="col-start-1 row-start-1 size-10 rounded-full bg-floor lg:size-12"
-      />
-      {place === "rest" && (
-        <div className="col-start-1 row-start-1">
-          <Avatar
-            id={id}
-            place={place}
-            status={status}
-            bubble={bubble}
-            onSelect={onSelect}
+        <span aria-hidden="true" className="hidden @md/map:block">
+          {name}
+        </span>
+        <StatusDot status={status} position="right-0.5 top-0.5" />
+      </button>
+      {bubble && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-full z-20 mb-1.5 w-max max-w-[120px] rounded-xl border border-wall bg-surface px-2 py-1 text-[11px] leading-tight text-foreground shadow-sm ${bubbleVisibility(bubble.rank)} ${BUBBLE_H[align]}`}
+        >
+          <span className="block truncate">{bubble.text}</span>
+          <span
+            className={`absolute -bottom-[3px] size-1.5 rotate-45 border-b border-r border-wall bg-surface ${TAIL_H[align]}`}
           />
         </div>
       )}
-    </div>
-  );
-}
-
-/** 회의실 좌석 한 칸. 좌석 밑 미니 러그는 항상 보이고, busy일 때 글로우가 켜진다. */
-function SeatCell({ id, presence, bubble, onSelect }: CellProps) {
-  const status = presence?.status ?? "idle";
-  const place = getPlace(presence, id);
-  const seated = place === "meeting";
-  return (
-    <div
-      style={rugStyle(id)}
-      className={`relative grid place-items-center ${bubble ? "z-10" : ""}`}
-    >
-      <div
-        className={`relative col-start-1 row-start-1 size-10 rounded-full ${
-          seated && status === "busy" ? "rug-glow" : ""
-        }`}
-      >
-        <RugLayer rounded="rounded-full" />
-      </div>
-      {seated && (
-        <div className="col-start-1 row-start-1">
-          <Avatar
-            id={id}
-            place={place}
-            status={status}
-            bubble={bubble}
-            onSelect={onSelect}
-          />
-        </div>
-      )}
-      <span className="absolute inset-x-0 bottom-0 hidden text-center text-[10px] font-semibold leading-none text-foreground @md/map:block">
-        {splitLabel(id).name}
-      </span>
     </div>
   );
 }
@@ -504,58 +384,31 @@ export default function OfficeMap({
   };
 
   const bubbles = pickBubbles(presence, tappedId);
-  const anyMeeting = MAP_ORDER.some(
-    (id) => getPlace(presence[id], id) === "meeting",
-  );
 
   return (
     <div
       className={`absolute inset-0${className ? ` ${className}` : ""}`}
     >
       {/* 기본 맵. 키보드가 올라오면 숨기고 스트립을 보여 준다. */}
-      <div className="h-full w-full transition-opacity duration-150 group-data-[kb=true]/shell:invisible group-data-[kb=true]/shell:opacity-0 motion-reduce:transition-none lg:flex lg:items-center lg:justify-center">
-        <div className="grid h-full w-full grid-cols-12 grid-rows-8 gap-1.5 p-2 lg:aspect-[3/2] lg:h-auto lg:max-h-full lg:max-w-[900px] lg:p-3">
-          <div
-            role="group"
-            aria-label="개인 데스크"
-            className="col-span-4 col-start-1 row-span-6 row-start-1 grid grid-cols-2 grid-rows-4 gap-1.5"
-          >
-            {MAP_ORDER.map((id) => (
-              <DeskCell
-                key={id}
-                id={id}
-                presence={presence[id]}
-                bubble={bubbles.get(id)}
-                onSelect={selectOnMap}
-              />
-            ))}
-          </div>
-
-          <div
-            aria-hidden="true"
-            className="col-span-4 col-start-5 row-span-6 row-start-1 flex flex-col items-center justify-around rounded-2xl border border-wall bg-floor text-2xl lg:text-4xl"
-          >
-            <span>☕</span>
-            <span>🪴</span>
-            <span>🛋️</span>
-          </div>
-
-          <div
-            role="group"
-            aria-label="회의실"
-            className="col-span-4 col-start-9 row-span-6 row-start-1 flex flex-col rounded-2xl border border-wall bg-meeting-floor p-1.5"
-          >
-            <span
+      <div className="h-full w-full transition-opacity duration-150 group-data-[kb=true]/shell:invisible group-data-[kb=true]/shell:opacity-0 motion-reduce:transition-none">
+        <div className="office-stage [container-type:size] grid h-full w-full place-items-center p-2 lg:p-4">
+          <div className="office-frame relative" style={FRAME_STYLE}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/office/room-bg.png"
+              alt=""
               aria-hidden="true"
-              className={`text-center text-[10px] font-bold leading-4 tracking-wider ${
-                anyMeeting ? "text-foreground" : "text-muted"
-              }`}
+              draggable={false}
+              className="pixel absolute inset-0 h-full w-full select-none"
+            />
+            {/* 임시 칩 줄. 좌표 배치 PR에서 스프라이트로 대체한다. */}
+            <div
+              role="group"
+              aria-label="에이전트 목록"
+              className="absolute inset-x-0 bottom-0 grid grid-cols-8 gap-0.5 p-1 lg:gap-1 lg:p-2"
             >
-              MANDU MEETING
-            </span>
-            <div className="grid min-h-0 flex-1 grid-cols-2 grid-rows-3">
-              {MEETING_SEATS.map((id) => (
-                <SeatCell
+              {MAP_ORDER.map((id) => (
+                <AgentChip
                   key={id}
                   id={id}
                   presence={presence[id]}
@@ -564,22 +417,6 @@ export default function OfficeMap({
                 />
               ))}
             </div>
-          </div>
-
-          <div
-            role="group"
-            aria-label="휴식 방석"
-            className="col-span-12 col-start-1 row-span-2 row-start-7 grid grid-cols-8 items-center rounded-2xl bg-wall px-1"
-          >
-            {MAP_ORDER.map((id) => (
-              <RestCell
-                key={id}
-                id={id}
-                presence={presence[id]}
-                bubble={bubbles.get(id)}
-                onSelect={selectOnMap}
-              />
-            ))}
           </div>
         </div>
       </div>
