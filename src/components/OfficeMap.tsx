@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   AGENT_LABELS,
   DEV_TAG,
@@ -34,6 +41,9 @@ export interface OfficeMapProps {
 
 export type AgentPlace = "desk" | "rest" | "meeting";
 
+/** 맵 컨테이너 기준 % 좌표 [x, y]. 스프라이트는 발바닥 중앙이 이 점에 놓인다. */
+type Point = readonly [number, number];
+
 /** 맵에 표시하는 순서. 재정렬하면 오탭이 생기니 고정한다. */
 const MAP_ORDER = [
   "mandu",
@@ -46,23 +56,98 @@ const MAP_ORDER = [
   "uyu",
 ] as const satisfies readonly AgentId[];
 
-/** 회의실 좌석(6석, 행 우선 2×3). dev와 pixie는 좌석이 없어 데스크에 남는다. */
-const MEETING_SEATS = [
+/**
+ * 회의석(MEET_SEATS)과 방석(NAPS)의 슬롯 순서. DESKS의 키 순서와 같다.
+ * 에이전트마다 슬롯이 고정이라 회의 인원이 바뀌어도 자리가 바뀌지 않는다.
+ */
+const SLOT_ORDER: readonly AgentId[] = [
   "mandu",
-  "merry",
-  "kanu",
-  "dubu",
   "hodu",
   "uyu",
-] as const satisfies readonly AgentId[];
+  "dev",
+  "kanu",
+  "dubu",
+  "pixie",
+  "merry",
+];
 
-const SEAT_IDS: readonly AgentId[] = MEETING_SEATS;
+/* ── 좌표 (배경 이미지 room-bg.png 기준 %). 보정은 ?debug=1 토스트로 한다. ── */
+
+/** 데스크 앉는 자리 */
+const DESKS: Record<AgentId, Point> = {
+  mandu: [15.2, 29.5],
+  hodu: [27.7, 29.5],
+  uyu: [40.2, 29.5],
+  dev: [61.0, 29.5],
+  kanu: [15.2, 48.0],
+  dubu: [27.7, 48.0],
+  pixie: [40.2, 48.0],
+  merry: [61.0, 48.0],
+};
+
+/** MANDU MEETING 원탁 8석. SLOT_ORDER 순서대로 배정한다. */
+const MEET_SEATS: readonly Point[] = [
+  [84.3, 37.5],
+  [88.1, 37.5],
+  [92.6, 37.5],
+  [95.5, 47.5],
+  [92.6, 52.5],
+  [88.1, 52.5],
+  [84.3, 52.5],
+  [80.5, 47.5],
+];
+
+/** 도넛 방석 8자리. SLOT_ORDER 순서대로 배정한다. */
+const NAPS: readonly Point[] = [
+  [39.5, 73.0],
+  [42.6, 70.0],
+  [46.3, 69.2],
+  [50.5, 69.2],
+  [54.5, 69.2],
+  [58.4, 70.0],
+  [61.5, 73.0],
+  [50.5, 79.5],
+];
+
+/** (추정) 모니터는 앉는 자리보다 위쪽에 있다. 데스크 글로우의 중심 오프셋(%p). */
+const MONITOR_OFFSET: Point = [0, -9];
+
+/** (추정) 회의실 간판 부근의 램프 위치 */
+const MEET_LAMP: Point = [88.1, 28];
+
+/** 스프라이트 너비(맵 너비 대비 %)와 최소 히트 영역(px) */
+const SPRITE_W_PCT = 7;
+const SPRITE_MIN_PX = 44;
+
+/** 말풍선이 있는 스프라이트가 다른 캐릭터에 가리지 않게 올리는 z-index 가산값 */
+const BUBBLE_Z_BOOST = 1000;
+
+/** 에이전트별 목걸이 색. 폴백 원과 명찰 칩에 쓴다. */
+const NECKLACE: Record<AgentId, string> = {
+  mandu: "#F4A6B8",
+  hodu: "#E3B23C",
+  uyu: "#7CC4E8",
+  kanu: "#8B5FBF",
+  dubu: "#6BAF7B",
+  dev: "#0047AB",
+  pixie: "#B8A4E3",
+  merry: "#F28C82",
+};
+
+/** busy 모니터 글로우 색 */
+const GLOW_COLOR = "#BFE6D8";
+
+/** 회의 중 간판 램프 색 */
+const LAMP_COLOR = "#B5483A";
 
 /** 대기 중인 에이전트가 머무는 곳. "desk"로 바꾸면 자리에서 대기한다. */
 const IDLE_PLACE: "rest" | "desk" = "rest";
 
 /** 탭 확인 말풍선 표시 시간(ms) */
 const TAP_BUBBLE_MS = 1200;
+
+/** 디버그 좌표 토스트 표시 시간(ms) */
+const DEBUG_TOAST_MS = 3000;
 
 /** 말풍선 동시 노출 상한 */
 const MOBILE_BUBBLE_LIMIT = 2;
@@ -75,6 +160,23 @@ const FRAME_STYLE: CSSProperties = {
   width: `min(100cqw, calc(100cqh * ${MAP_ASPECT}))`,
   aspectRatio: String(MAP_ASPECT),
 };
+
+/**
+ * 맵 전용 모션. globals.css는 이 PR 범위 밖이라 컴포넌트에 둔다.
+ * 도트 느낌으로 steps()를 쓰고, reduced-motion이면 전부 끈다.
+ */
+const MOTION_CSS = `
+.office-walk{transition:left .9s steps(14),top .9s steps(14)}
+.office-zz{animation:office-zfloat 2.4s steps(6) infinite}
+.office-monitor-glow{animation:office-glow 2.2s ease-in-out infinite}
+@keyframes office-zfloat{0%{opacity:0;transform:translateY(0)}30%{opacity:1}100%{opacity:0;transform:translateY(-14px)}}
+@keyframes office-glow{0%,100%{opacity:.55}50%{opacity:.95}}
+@media (prefers-reduced-motion:reduce){
+.office-walk{transition:none}
+.office-zz{animation:none;opacity:1}
+.office-monitor-glow{animation:none;opacity:.75}
+}
+`;
 
 const AGENT_TAG: Record<AgentId, string> = {
   dev: DEV_TAG,
@@ -101,14 +203,23 @@ const PLACE_TEXT: Record<AgentPlace, string> = {
 
 /**
  * 에이전트가 어디에 있는지 정한다. 우선순위: 회의실 > 데스크(busy, error) > 대기 장소.
- * agent를 넘기면 회의 좌석이 없는 에이전트(dev, pixie)의 inMeeting은 무시한다.
+ * agent를 넘기면 회의 좌석 슬롯이 없는 에이전트의 inMeeting은 무시한다.
+ * (회의석이 8석이라 현재 8명 전원이 앉을 수 있다.)
  */
 export function getPlace(p?: AgentPresence, agent?: AgentId): AgentPlace {
-  if (p?.inMeeting && (agent === undefined || SEAT_IDS.includes(agent))) {
+  if (p?.inMeeting && (agent === undefined || SLOT_ORDER.includes(agent))) {
     return "meeting";
   }
   if (p && (p.status === "busy" || p.status === "error")) return "desk";
   return IDLE_PLACE;
+}
+
+/** 장소에 맞는 % 좌표를 돌려준다. 슬롯이 없으면 데스크로 폴백한다. */
+function spotFor(id: AgentId, place: AgentPlace): Point {
+  const slot = SLOT_ORDER.indexOf(id);
+  if (place === "meeting") return MEET_SEATS[slot] ?? DESKS[id];
+  if (place === "rest") return NAPS[slot] ?? DESKS[id];
+  return DESKS[id];
 }
 
 /** AGENT_LABELS("✨ 픽시")를 첫 공백에서 이모지와 이름으로 나눈다. */
@@ -170,12 +281,10 @@ function bubbleVisibility(rank: number): string {
 
 type BubbleH = "start" | "center" | "end";
 
-/** 칩 한 줄의 양 끝에서 말풍선이 잘리지 않도록 정렬을 정한다. */
-function bubbleAlign(id: AgentId): BubbleH {
-  const index = MAP_ORDER.findIndex((agent) => agent === id);
-  const last = MAP_ORDER.length - 1;
-  if (index === 0) return "start";
-  if (index === last) return "end";
+/** 맵 가장자리에서 말풍선이 잘리지 않도록 x 좌표로 정렬을 정한다. */
+function bubbleAlign(x: number): BubbleH {
+  if (x < 20) return "start";
+  if (x > 80) return "end";
   return "center";
 }
 
@@ -198,7 +307,14 @@ const DOT_STYLE: Record<AgentStatus, string> = {
     "size-3.5 bg-status-error text-[9px] font-bold leading-none text-white lg:size-4",
 };
 
-/** 상태 점. 색 외에 error는 `!` 모양도 함께 쓴다. */
+/** 명찰 상태 점(6px 정사각). 색은 상태 토큰을 쓴다. */
+const PLATE_DOT: Record<AgentStatus, string> = {
+  idle: "bg-status-idle",
+  busy: "bg-status-busy status-busy",
+  error: "bg-status-error",
+};
+
+/** 상태 점. 색 외에 error는 `!` 모양도 함께 쓴다. (키보드 스트립용) */
 function StatusDot({
   status,
   position,
@@ -230,52 +346,127 @@ function describe(id: AgentId, status: AgentStatus, place: AgentPlace): string {
   return `${splitLabel(id).name} 멘션하기, ${STATUS_TEXT[status]}, ${PLACE_TEXT[place]}`;
 }
 
-interface ChipProps {
+/** `[상태 점] 이름 [목걸이색 칩]` 픽셀 명찰. 스프라이트 발 아래에 붙는다. */
+function NamePlate({
+  id,
+  status,
+}: {
   id: AgentId;
-  presence?: AgentPresence;
+  status: AgentStatus;
+}) {
+  const border =
+    status === "error"
+      ? "border-status-error"
+      : "border-green-deep dark:border-green-sage";
+  return (
+    <span
+      aria-hidden="true"
+      className={`pointer-events-none absolute left-1/2 top-full mt-0.5 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-[2px] border-2 bg-surface px-1 py-px text-[11px] font-bold leading-tight text-green-deep shadow-[2px_2px_0_var(--green-deep)] dark:text-foreground dark:shadow-[2px_2px_0_#000] ${border}`}
+    >
+      <span className={`size-1.5 shrink-0 ${PLATE_DOT[status]}`} />
+      <span>
+        {splitLabel(id).name}
+        {status === "error" ? "!" : ""}
+      </span>
+      <span
+        className="size-1.5 shrink-0"
+        style={{ backgroundColor: NECKLACE[id] }}
+      />
+    </span>
+  );
+}
+
+type Facing = "left" | "right";
+
+interface SpriteProps {
+  id: AgentId;
+  status: AgentStatus;
+  place: AgentPlace;
+  x: number;
+  y: number;
   bubble?: BubbleInfo;
   onSelect: (id: AgentId) => void;
 }
 
-/**
- * 맵 위의 임시 에이전트 칩과 말풍선.
- * 좌표 배치와 스프라이트는 다음 PR에서 이 칩을 대체한다.
- */
-function AgentChip({ id, presence, bubble, onSelect }: ChipProps) {
-  const status = presence?.status ?? "idle";
-  const place = getPlace(presence, id);
-  const { emoji, name } = splitLabel(id);
-  const align = bubbleAlign(id);
+/** 맵 위 포메 스프라이트 + 명찰 + 말풍선. 발바닥 중앙이 (x%, y%)에 놓인다. */
+function AgentSprite({ id, status, place, x, y, bubble, onSelect }: SpriteProps) {
+  const [track, setTrack] = useState<{ x: number; facing: Facing }>({
+    x,
+    facing: "right",
+  });
+  const [failed, setFailed] = useState(false);
+
+  // 이전 x와 비교해 왼쪽으로 움직이면 뒤집는다. (렌더 중 state 보정 패턴)
+  let facing = track.facing;
+  if (track.x !== x) {
+    facing = x < track.x ? "left" : "right";
+    setTrack({ x, facing });
+  }
+
+  const { emoji } = splitLabel(id);
+  const align = bubbleAlign(x);
+
   return (
-    <div
-      style={rugStyle(id)}
-      className={`relative min-w-0 ${bubble ? "z-10" : ""}`}
+    <button
+      type="button"
+      aria-label={describe(id, status, place)}
+      // 키보드가 올라와 있을 때 입력창 포커스가 빠지지 않게 한다.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => onSelect(id)}
+      style={{
+        left: `${x}%`,
+        top: `${y}%`,
+        zIndex: Math.round(y * 10) + (bubble ? BUBBLE_Z_BOOST : 0),
+        width: `max(${SPRITE_W_PCT}%, ${SPRITE_MIN_PX}px)`,
+        aspectRatio: "1",
+        transform: "translate(-50%, -100%)",
+      }}
+      className="office-walk absolute touch-manipulation select-none [-webkit-tap-highlight-color:transparent] active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     >
-      <button
-        type="button"
-        aria-label={describe(id, status, place)}
-        // 키보드가 올라와 있을 때 입력창 포커스가 빠지지 않게 한다.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => onSelect(id)}
-        className={`relative flex h-11 w-full touch-manipulation select-none items-center justify-center gap-1 rounded-lg border border-wall bg-surface/90 px-1 text-[11px] font-semibold leading-none text-foreground shadow-sm transition-transform duration-100 [-webkit-tap-highlight-color:transparent] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none ${
-          status === "error" ? "ring-2 ring-status-error" : ""
-        } ${status === "busy" ? "rug-glow" : ""}`}
-      >
+      {failed ? (
+        <span className="flex h-full w-full items-end justify-center">
+          <span
+            aria-hidden="true"
+            className="grid size-4/5 place-items-center rounded-full border-2 border-green-deep text-[clamp(16px,2.4cqw,28px)] leading-none"
+            style={{ backgroundColor: NECKLACE[id] }}
+          >
+            {emoji}
+          </span>
+        </span>
+      ) : (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          ref={(img) => {
+            // hydration 전에 이미 실패한 이미지는 onError를 놓치므로 여기서 보정한다.
+            if (img && img.complete && img.naturalWidth === 0) setFailed(true);
+          }}
+          src={`/office/agents/${id}.png`}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          onError={() => setFailed(true)}
+          className="pixel h-full w-full select-none"
+          style={{ transform: facing === "left" ? "scaleX(-1)" : undefined }}
+        />
+      )}
+
+      {place === "rest" && (
         <span
           aria-hidden="true"
-          className="text-[22px] leading-none lg:text-[24px]"
+          className="pointer-events-none absolute left-1/2 top-0 -translate-x-1/2 -translate-y-1/2"
         >
-          {emoji}
+          <span className="office-zz block whitespace-nowrap text-[11px] font-bold leading-none text-green-deep dark:text-green-sage">
+            Z z Z
+          </span>
         </span>
-        <span aria-hidden="true" className="hidden @md/map:block">
-          {name}
-        </span>
-        <StatusDot status={status} position="right-0.5 top-0.5" />
-      </button>
+      )}
+
+      <NamePlate id={id} status={status} />
+
       {bubble && (
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute bottom-full z-20 mb-1.5 w-max max-w-[120px] rounded-xl border border-wall bg-surface px-2 py-1 text-[11px] leading-tight text-foreground shadow-sm ${bubbleVisibility(bubble.rank)} ${BUBBLE_H[align]}`}
+          className={`pointer-events-none absolute bottom-full mb-1.5 w-max max-w-[120px] rounded-xl border border-wall bg-surface px-2 py-1 text-left text-[11px] leading-tight text-foreground shadow-sm ${bubbleVisibility(bubble.rank)} ${BUBBLE_H[align]}`}
         >
           <span className="block truncate">{bubble.text}</span>
           <span
@@ -283,7 +474,7 @@ function AgentChip({ id, presence, bubble, onSelect }: ChipProps) {
           />
         </div>
       )}
-    </div>
+    </button>
   );
 }
 
@@ -351,20 +542,45 @@ function summarize(presence: OfficeMapProps["presence"]): string {
     .join(" · ");
 }
 
+/** URL이 바뀌어도 구독할 것은 없다. SSR에서는 false라 hydration이 어긋나지 않는다. */
+function subscribeNever(): () => void {
+  return () => {};
+}
+
+function getDebugSnapshot(): boolean {
+  return new URLSearchParams(window.location.search).get("debug") === "1";
+}
+
+function getServerDebugSnapshot(): boolean {
+  return false;
+}
+
 export default function OfficeMap({
   presence,
   onSelectAgent,
   className,
 }: OfficeMapProps) {
   const [tappedId, setTappedId] = useState<AgentId | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const debug = useSyncExternalStore(
+    subscribeNever,
+    getDebugSnapshot,
+    getServerDebugSnapshot,
+  );
 
-  // unmount 시 탭 확인 말풍선 타이머를 정리한다.
+  // unmount 시 타이머를 정리한다.
   useEffect(() => {
     return () => {
       if (timerRef.current !== undefined) clearTimeout(timerRef.current);
+      if (toastTimerRef.current !== undefined) {
+        clearTimeout(toastTimerRef.current);
+      }
     };
   }, []);
 
@@ -383,16 +599,50 @@ export default function OfficeMap({
     }, TAP_BUBBLE_MS);
   };
 
+  // ?debug=1: 프레임 안쪽(테두리 제외) 기준 % 좌표를 토스트로 보여 준다.
+  // 스프라이트의 left/top %와 같은 기준이라 값을 그대로 상수에 옮기면 된다.
+  const handleDebugClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    const rect = el.getBoundingClientRect();
+    if (el.clientWidth === 0 || el.clientHeight === 0) return;
+    const x = ((event.clientX - rect.left - el.clientLeft) / el.clientWidth) * 100;
+    const y = ((event.clientY - rect.top - el.clientTop) / el.clientHeight) * 100;
+    const fx = x.toFixed(1);
+    const fy = y.toFixed(1);
+    setToast(`x ${fx}%, y ${fy}%  →  [${fx}, ${fy}]`);
+    if (toastTimerRef.current !== undefined) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = undefined;
+      setToast(null);
+    }, DEBUG_TOAST_MS);
+  };
+
   const bubbles = pickBubbles(presence, tappedId);
+
+  const entries = MAP_ORDER.map((id) => {
+    const p = presence[id];
+    const place = getPlace(p, id);
+    const [x, y] = spotFor(id, place);
+    return { id, status: p?.status ?? "idle", place, x, y };
+  });
+  const meetingActive = entries.some((entry) => entry.place === "meeting");
 
   return (
     <div
       className={`absolute inset-0${className ? ` ${className}` : ""}`}
     >
+      <style>{MOTION_CSS}</style>
+
       {/* 기본 맵. 키보드가 올라오면 숨기고 스트립을 보여 준다. */}
       <div className="h-full w-full transition-opacity duration-150 group-data-[kb=true]/shell:invisible group-data-[kb=true]/shell:opacity-0 motion-reduce:transition-none">
         <div className="office-stage [container-type:size] grid h-full w-full place-items-center p-2 lg:p-4">
-          <div className="office-frame relative" style={FRAME_STYLE}>
+          <div
+            className={`office-frame relative isolate${debug ? " cursor-crosshair" : ""}`}
+            style={FRAME_STYLE}
+            onClick={debug ? handleDebugClick : undefined}
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/office/room-bg.png"
@@ -401,18 +651,55 @@ export default function OfficeMap({
               draggable={false}
               className="pixel absolute inset-0 h-full w-full select-none"
             />
-            {/* 임시 칩 줄. 좌표 배치 PR에서 스프라이트로 대체한다. */}
-            <div
-              role="group"
-              aria-label="에이전트 목록"
-              className="absolute inset-x-0 bottom-0 grid grid-cols-8 gap-0.5 p-1 lg:gap-1 lg:p-2"
-            >
-              {MAP_ORDER.map((id) => (
-                <AgentChip
-                  key={id}
-                  id={id}
-                  presence={presence[id]}
-                  bubble={bubbles.get(id)}
+
+            {/* busy 에이전트 데스크의 모니터 글로우 */}
+            {entries
+              .filter((e) => e.status === "busy" && e.place === "desk")
+              .map((e) => (
+                <span
+                  key={`glow-${e.id}`}
+                  aria-hidden="true"
+                  className="office-monitor-glow pointer-events-none absolute"
+                  style={{
+                    left: `${e.x + MONITOR_OFFSET[0]}%`,
+                    top: `${e.y + MONITOR_OFFSET[1]}%`,
+                    width: "5%",
+                    height: "3.5%",
+                    zIndex: 1,
+                    transform: "translate(-50%, -50%)",
+                    backgroundColor: GLOW_COLOR,
+                    boxShadow: `0 0 10px 3px ${GLOW_COLOR}`,
+                    mixBlendMode: "screen",
+                  }}
+                />
+              ))}
+
+            {/* 회의 중 간판 램프 */}
+            {meetingActive && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute size-2.5 rounded-full"
+                style={{
+                  left: `${MEET_LAMP[0]}%`,
+                  top: `${MEET_LAMP[1]}%`,
+                  zIndex: 1,
+                  transform: "translate(-50%, -50%)",
+                  backgroundColor: LAMP_COLOR,
+                  boxShadow: `0 0 8px 2px ${LAMP_COLOR}`,
+                }}
+              />
+            )}
+
+            <div role="group" aria-label="에이전트 목록">
+              {entries.map((e) => (
+                <AgentSprite
+                  key={e.id}
+                  id={e.id}
+                  status={e.status}
+                  place={e.place}
+                  x={e.x}
+                  y={e.y}
+                  bubble={bubbles.get(e.id)}
                   onSelect={selectOnMap}
                 />
               ))}
@@ -436,6 +723,15 @@ export default function OfficeMap({
           />
         ))}
       </div>
+
+      {debug && toast && (
+        <p
+          role="status"
+          className="pointer-events-none absolute left-2 top-2 z-50 rounded-[2px] border-2 border-wood bg-green-deep px-2 py-1 font-mono text-xs font-bold text-white"
+        >
+          {toast}
+        </p>
+      )}
 
       <p className="sr-only" aria-live="polite">
         {summarize(presence)}
