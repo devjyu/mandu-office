@@ -102,7 +102,8 @@ export default function OfficeShell({
     };
   }, []);
 
-  // 키보드가 올라와 있는 동안만 visualViewport 높이를 --app-h로 반영한다.
+  // 키보드가 올라와 있는 동안만 visualViewport 높이로 셸 높이를 제어한다.
+  // 기본 상태(데스크톱 포함)는 fixed inset-0이 화면 끝까지 채운다.
   useEffect(() => {
     if (!isKb) return;
     const root = rootRef.current;
@@ -111,6 +112,9 @@ export default function OfficeShell({
 
     const sync = () => {
       root.style.setProperty("--app-h", `${viewport.height}px`);
+      // inset-0의 bottom:0 대신 visualViewport 높이를 쓴다.
+      root.style.bottom = "auto";
+      root.style.height = `${viewport.height}px`;
       window.scrollTo(0, 0);
     };
 
@@ -119,6 +123,8 @@ export default function OfficeShell({
     return () => {
       viewport.removeEventListener("resize", sync);
       root.style.removeProperty("--app-h");
+      root.style.removeProperty("height");
+      root.style.removeProperty("bottom");
     };
   }, [isKb]);
 
@@ -126,7 +132,7 @@ export default function OfficeShell({
     <div
       ref={rootRef}
       data-kb={isKb ? "true" : "false"}
-      className={`group/shell grid h-[var(--app-h,100dvh)] grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:h-dvh lg:grid-cols-[minmax(0,1fr)_clamp(380px,40%,480px)] lg:grid-rows-[auto_minmax(0,1fr)]${className ? ` ${className}` : ""}`}
+      className={`group/shell fixed inset-0 grid w-full grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:grid-cols-[minmax(0,1fr)_clamp(380px,40%,480px)] lg:grid-rows-[auto_minmax(0,1fr)]${className ? ` ${className}` : ""}`}
     >
       <header className="h-[calc(var(--dash-h)+env(safe-area-inset-top))] border-b border-wall bg-surface pt-[env(safe-area-inset-top)] lg:col-span-2">
         {dashboard}
