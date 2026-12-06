@@ -12,6 +12,42 @@ const MAX_TOKENS = 32_000;
 /** 남은 시간이 이보다 짧으면 새 요청을 시작하지 않는다. (retry.ts의 값과 같다) */
 const MIN_ATTEMPT_MS = 5_000;
 
+const TIMEOUT_MESSAGE = "Claude API 응답 시간 초과";
+
+/**
+ * 마감 시간(AbortSignal.timeout) 또는 SDK 타임아웃으로 요청이 끊겼을 때 던진다.
+ * LlmApiError를 상속하므로 route는 기존처럼 502와 함께 message를 내려 준다.
+ * status가 없어 재시도 가능 오류로 취급되지 않는다. (이미 마감이 지났으므로 대체 모델도 쓰지 않는다)
+ */
+export class LlmTimeoutError extends LlmApiError {
+  constructor() {
+    super("Claude");
+    this.name = "LlmTimeoutError";
+    this.message = TIMEOUT_MESSAGE;
+  }
+}
+
+/** 요청이 abort로 끝났는지 본다. SDK는 signal abort를 APIUserAbortError로 감싸 던진다. */
+function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof Anthropic.APIUserAbortError ||
+    (error instanceof Error &&
+      (error.name === "AbortError" || error.name === "TimeoutError"))
+  );
+}
+
+/** AbortSignal.timeout이 남기는 reason(TimeoutError)인지 본다. */
+function isTimeoutReason(reason: unknown): boolean {
+  return reason instanceof Error && reason.name === "TimeoutError";
+}
+
+/** signal.reason을 로그용 문자열로 바꾼다. */
+function describeReason(reason: unknown): string {
+  if (reason === undefined) return "(없음)";
+  if (reason instanceof Error) return `${reason.name}: ${reason.message}`;
+  return String(reason);
+}
+
 export async function runClaude({
   model,
   system,
@@ -22,6 +58,7 @@ export async function runClaude({
   deadline,
 }: AgentRunParams): Promise<string> {
   const client = new Anthropic();
+  const runStartedAt = Date.now();
   const messages: Anthropic.MessageParam[] = [...history];
   const claudeTools: Anthropic.Tool[] = tools.map((tool) => ({
     name: tool.name,
@@ -40,6 +77,9 @@ export async function runClaude({
       throw new Error("Claude 요청을 보낼 시간이 부족합니다.");
     }
 
+    const attemptStartedAt = Date.now();
+    const signal = AbortSignal.timeout(remaining);
+
     let response: Anthropic.Message;
     try {
       // 파일 전체를 담는 create_pr는 출력이 길 수 있어 스트리밍으로 받는다.
@@ -54,10 +94,29 @@ export async function runClaude({
             ...(hasTools &&
               toolsExhausted && { tool_choice: { type: "none" as const } }),
           },
-          { signal: AbortSignal.timeout(remaining) },
+          { signal },
         )
         .finalMessage();
     } catch (error) {
+      const sdkTimeout = error instanceof Anthropic.APIConnectionTimeoutError;
+      if (sdkTimeout || isAbortError(error)) {
+        // 마감(AbortSignal.timeout)에 걸린 것인지, 다른 이유의 abort인지 가릴 수 있게 시간 정보를 남긴다.
+        const now = Date.now();
+        const timedOut = sdkTimeout || isTimeoutReason(signal.reason);
+        console.error("[llm/claude] 요청 중단", {
+          model,
+          round,
+          timedOut,
+          errorName: error instanceof Error ? error.name : typeof error,
+          signalAborted: signal.aborted,
+          signalReason: describeReason(signal.reason),
+          elapsedMs: now - attemptStartedAt,
+          totalElapsedMs: now - runStartedAt,
+          remainingAtStartMs: remaining,
+          remainingNowMs: deadline - now,
+        });
+        if (timedOut) throw new LlmTimeoutError();
+      }
       if (error instanceof Anthropic.APIError) {
         console.error("[llm/claude]", error);
         throw new LlmApiError("Claude", error.status ?? undefined);
