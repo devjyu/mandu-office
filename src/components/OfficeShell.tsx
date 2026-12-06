@@ -131,9 +131,13 @@ export default function OfficeShell({
       <header className="h-[calc(var(--dash-h)+env(safe-area-inset-top))] border-b border-wall bg-surface pt-[env(safe-area-inset-top)] lg:col-span-2">
         {dashboard}
       </header>
+      {/*
+        모바일(< lg)만 --map-h 고정 높이를 쓴다(max-lg). 데스크톱에는 높이 규칙이 없고
+        그리드 셀(minmax(0,1fr) 행) 전체를 lg:h-full로 채운다.
+      */}
       <section
         aria-label="오피스룸 맵"
-        className="@container/map relative h-[var(--map-h)] overflow-hidden border-b border-wall bg-floor transition-[height] duration-200 ease-out motion-reduce:transition-none group-data-[kb=true]/shell:h-[var(--map-h-kb)] lg:h-auto lg:border-b-0"
+        className="@container/map relative overflow-hidden border-b border-wall bg-floor transition-[height] duration-200 ease-out motion-reduce:transition-none max-lg:h-[var(--map-h)] max-lg:group-data-[kb=true]/shell:h-[var(--map-h-kb)] lg:h-full lg:min-h-0 lg:border-b-0"
       >
         {map}
       </section>
