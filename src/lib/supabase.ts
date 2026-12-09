@@ -5,6 +5,7 @@ import {
   type RoomId,
   type TaskCategory,
 } from "@/lib/chat";
+import type { AttachmentMeta } from "@/lib/chat-attachments";
 
 /** DB messages 테이블의 한 행 */
 export interface MessageRow {
@@ -16,6 +17,11 @@ export interface MessageRow {
   room: RoomId;
   /** 만두의 위임 내역. 위임이 없었거나 기존 행이면 null(또는 생략). */
   delegations?: DelegationTrace[] | null;
+  /**
+   * 사용자 메시지에 붙은 첨부의 메타데이터(이름·MIME·종류·크기). 원본 데이터는 저장하지 않는다.
+   * 첨부가 없으면 생략한다. (마이그레이션 전 DB에서도 첨부 없는 대화는 그대로 저장되도록)
+   */
+  attachments_meta?: AttachmentMeta[] | null;
   created_at?: string;
 }
 
