@@ -15,6 +15,9 @@ export const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document" as const;
 export const PDF_MIME = "application/pdf" as const;
 
+/** PDF는 아직 지원하지 않는다. 서버 검증과 클라이언트 사전 검증이 같은 문구를 쓴다. */
+export const PDF_NOT_SUPPORTED_MESSAGE = "PDF 첨부는 다음 업데이트에서 지원 예정이에요.";
+
 export type ImageMime = (typeof IMAGE_MIMES)[number];
 export type TextMime = (typeof TEXT_MIMES)[number];
 
