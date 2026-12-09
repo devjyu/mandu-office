@@ -197,7 +197,18 @@ describe("어댑터 실행 시 요청 본문", () => {
       Response.json({ choices: [{ finish_reason: "stop", message: { content: "봤어요" } }] }),
     );
     await expect(runOpenAI(params(withAttachments([NOTE, PNG])))).resolves.toBe("봤어요");
-    expect(sentBody().messages).toEqual(toOpenAIMessages("SYS", withAttachments([NOTE, PNG])));
+    // 변환 함수 결과와 비교하는 것과 별개로, 질문 본문이 실제 요청에 마지막 파트로 들어가는지 직접 확인한다.
+    expect(sentBody().messages).toEqual([
+      { role: "system", content: "SYS" },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: NOTE_TEXT },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${PNG.data}` } },
+          { type: "text", text: "이거 봐 줘" },
+        ],
+      },
+    ]);
   });
 
   it("runGemini는 첨부를 inlineData/text 파트로 보낸다", async () => {
@@ -205,6 +216,15 @@ describe("어댑터 실행 시 요청 본문", () => {
       Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "봤어요" }] } }] }),
     );
     await expect(runGemini(params(withAttachments([JPEG, NOTE])))).resolves.toBe("봤어요");
-    expect(sentBody().contents).toEqual(toGeminiContents(withAttachments([JPEG, NOTE])));
+    expect(sentBody().contents).toEqual([
+      {
+        role: "user",
+        parts: [
+          { inlineData: { mimeType: "image/jpeg", data: JPEG.data } },
+          { text: NOTE_TEXT },
+          { text: "이거 봐 줘" },
+        ],
+      },
+    ]);
   });
 });
