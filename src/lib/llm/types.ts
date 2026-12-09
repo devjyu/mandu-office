@@ -1,3 +1,4 @@
+import type { ResolvedAttachment } from "@/lib/attachment-types";
 import type { ChatMessage } from "@/lib/chat";
 
 export type Provider = "claude" | "openai" | "gemini";
@@ -24,10 +25,28 @@ export interface ToolOutput {
   isError?: boolean;
 }
 
+/**
+ * 어댑터에 넘기는 대화 메시지. ChatMessage에 첨부를 더한 형태라 기존 ChatMessage[]도 그대로 넘길 수 있다.
+ * 첨부는 user 메시지에만 반영하고, assistant 메시지의 attachments는 무시한다.
+ */
+export interface LlmMessage extends ChatMessage {
+  attachments?: ResolvedAttachment[];
+}
+
+/** 텍스트 첨부를 모델에 보낼 때의 본문. 파일 이름을 머리말로 붙인다. */
+export function formatTextAttachment(name: string, text: string): string {
+  return `[첨부 파일: ${name}]\n${text}`;
+}
+
+/** user 메시지의 첨부 목록. assistant 메시지이거나 첨부가 없으면 빈 배열. */
+export function userAttachments(message: LlmMessage): ResolvedAttachment[] {
+  return message.role === "user" ? (message.attachments ?? []) : [];
+}
+
 export interface AgentRunParams {
   model: string;
   system: string;
-  history: ChatMessage[];
+  history: LlmMessage[];
   tools: ToolDef[];
   /** 도구 실행 최대 횟수. 마지막 한 번은 도구 없이 최종 답변만 받는다. */
   maxRounds: number;
