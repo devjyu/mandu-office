@@ -2,9 +2,12 @@ import { runInParallel } from "./parallel";
 import { fetchWithRetry } from "./retry";
 import {
   exhaustedMessage,
+  formatTextAttachment,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
+  userAttachments,
   type AgentRunParams,
+  type LlmMessage,
 } from "./types";
 
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -23,14 +26,15 @@ const BLOCKED_FINISH_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 // 모델이 돌려준 part를 그대로 다시 보내야 하므로(예: thought signature) 알 수 없는 필드를 허용한다.
-interface GeminiPart {
+export interface GeminiPart {
   text?: string;
   thought?: boolean;
+  inlineData?: { mimeType: string; data: string };
   functionCall?: { id?: string; name: string; args?: Record<string, unknown> };
   [key: string]: unknown;
 }
 
-interface GeminiContent {
+export interface GeminiContent {
   role: "user" | "model";
   parts: GeminiPart[];
 }
@@ -67,6 +71,26 @@ async function callGemini(
   return (await response.json()) as GeminiResponse;
 }
 
+/**
+ * 대화 기록을 generateContent의 contents 형식으로 바꾼다.
+ * 첨부가 있으면 첨부 파트 뒤에 본문 텍스트 파트를 둔다.
+ */
+export function toGeminiContents(history: LlmMessage[]): GeminiContent[] {
+  return history.map((message) => {
+    const role = message.role === "assistant" ? "model" : "user";
+    const attachments = userAttachments(message);
+    if (attachments.length === 0) return { role, parts: [{ text: message.content }] };
+
+    const parts: GeminiPart[] = attachments.map((attachment) =>
+      attachment.kind === "image"
+        ? { inlineData: { mimeType: attachment.mime, data: attachment.data } }
+        : { text: formatTextAttachment(attachment.name, attachment.text) },
+    );
+    if (message.content.trim()) parts.push({ text: message.content });
+    return { role, parts };
+  });
+}
+
 export async function runGemini({
   model,
   system,
@@ -76,10 +100,7 @@ export async function runGemini({
   executeTool,
   deadline,
 }: AgentRunParams): Promise<string> {
-  const contents: GeminiContent[] = history.map(({ role, content }) => ({
-    role: role === "assistant" ? "model" : "user",
-    parts: [{ text: content }],
-  }));
+  const contents = toGeminiContents(history);
   const functionDeclarations = tools.map(({ name, description, parameters }) => ({
     name,
     description,

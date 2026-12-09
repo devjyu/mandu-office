@@ -2,9 +2,12 @@ import { runInParallel } from "./parallel";
 import { fetchWithRetry } from "./retry";
 import {
   exhaustedMessage,
+  formatTextAttachment,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
+  userAttachments,
   type AgentRunParams,
+  type LlmMessage,
 } from "./types";
 
 const API_URL = "https://api.openai.com/v1/chat/completions";
@@ -18,9 +21,14 @@ interface OpenAIToolCall {
   function: { name: string; arguments: string };
 }
 
-interface OpenAIMessage {
+export type OpenAIContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+export interface OpenAIMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  /** 멀티파트 배열은 user 메시지에만 쓴다. */
+  content: string | null | OpenAIContentPart[];
   tool_calls?: OpenAIToolCall[];
   tool_call_id?: string;
 }
@@ -82,6 +90,31 @@ function parseArguments(raw: string | undefined): Record<string, unknown> | null
   }
 }
 
+/**
+ * 대화 기록을 Chat Completions 형식으로 바꾼다.
+ * 첨부가 없으면 기존처럼 content를 문자열로 보내고, 있으면 첨부 파트 뒤에 본문 텍스트 파트를 둔다.
+ */
+export function toOpenAIMessages(system: string, history: LlmMessage[]): OpenAIMessage[] {
+  return [
+    { role: "system", content: system },
+    ...history.map((message): OpenAIMessage => {
+      const attachments = userAttachments(message);
+      if (attachments.length === 0) return { role: message.role, content: message.content };
+
+      const parts: OpenAIContentPart[] = attachments.map((attachment) =>
+        attachment.kind === "image"
+          ? {
+              type: "image_url",
+              image_url: { url: `data:${attachment.mime};base64,${attachment.data}` },
+            }
+          : { type: "text", text: formatTextAttachment(attachment.name, attachment.text) },
+      );
+      if (message.content.trim()) parts.push({ type: "text", text: message.content });
+      return { role: message.role, content: parts };
+    }),
+  ];
+}
+
 export async function runOpenAI({
   model,
   system,
@@ -91,10 +124,7 @@ export async function runOpenAI({
   executeTool,
   deadline,
 }: AgentRunParams): Promise<string> {
-  const messages: OpenAIMessage[] = [
-    { role: "system", content: system },
-    ...history.map(({ role, content }) => ({ role, content })),
-  ];
+  const messages = toOpenAIMessages(system, history);
   const openaiTools = tools.map((tool) => ({
     type: "function",
     function: {

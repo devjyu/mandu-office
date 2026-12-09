@@ -2,10 +2,13 @@ import Anthropic from "@anthropic-ai/sdk";
 import { runInParallel } from "./parallel";
 import {
   exhaustedMessage,
+  formatTextAttachment,
   LlmApiError,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
+  userAttachments,
   type AgentRunParams,
+  type LlmMessage,
 } from "./types";
 
 const MAX_TOKENS = 32_000;
@@ -48,6 +51,31 @@ function describeReason(reason: unknown): string {
   return String(reason);
 }
 
+/**
+ * 대화 기록을 Messages API 형식으로 바꾼다.
+ * 첨부가 없으면 기존처럼 content를 문자열로 보내고, 있으면 첨부 블록 뒤에 본문 텍스트 블록을 둔다.
+ * (Anthropic 권장: 이미지 등 첨부를 질문보다 앞에 둔다)
+ */
+export function toClaudeMessages(history: LlmMessage[]): Anthropic.MessageParam[] {
+  return history.map((message) => {
+    const attachments = userAttachments(message);
+    if (attachments.length === 0) return { role: message.role, content: message.content };
+
+    const blocks: Array<Anthropic.TextBlockParam | Anthropic.ImageBlockParam> = attachments.map(
+      (attachment) =>
+        attachment.kind === "image"
+          ? {
+              type: "image",
+              source: { type: "base64", media_type: attachment.mime, data: attachment.data },
+            }
+          : { type: "text", text: formatTextAttachment(attachment.name, attachment.text) },
+    );
+    // 빈 text 블록은 API가 거절하므로 본문이 있을 때만 붙인다.
+    if (message.content.trim()) blocks.push({ type: "text", text: message.content });
+    return { role: message.role, content: blocks };
+  });
+}
+
 export async function runClaude({
   model,
   system,
@@ -59,7 +87,7 @@ export async function runClaude({
 }: AgentRunParams): Promise<string> {
   const client = new Anthropic();
   const runStartedAt = Date.now();
-  const messages: Anthropic.MessageParam[] = [...history];
+  const messages: Anthropic.MessageParam[] = toClaudeMessages(history);
   const claudeTools: Anthropic.Tool[] = tools.map((tool) => ({
     name: tool.name,
     description: tool.description,

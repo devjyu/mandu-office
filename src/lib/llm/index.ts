@@ -12,6 +12,7 @@ import {
 export {
   LlmApiError,
   type AgentRunParams,
+  type LlmMessage,
   type Provider,
   type ToolCall,
   type ToolDef,
