@@ -32,7 +32,7 @@ function formatBytes(bytes: number): string {
 }
 
 /** 디코딩하지 않고 base64 문자열 길이로 실제 바이트 수를 계산한다. */
-function base64ByteLength(data: string): number {
+export function base64ByteLength(data: string): number {
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
   return (data.length / 4) * 3 - padding;
 }

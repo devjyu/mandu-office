@@ -1,11 +1,11 @@
 // 채팅 파일 첨부(Phase 1-A) 공용 타입과 한도.
-// 요청 본문 전체가 Vercel 함수 payload 한도(4.5MB) 안에 들어가도록
-// base64 팽창(약 4/3배)을 고려하지 않은 "디코딩 후 바이트" 기준으로 4MB를 상한으로 둔다.
+// 한도는 디코딩한 원본 바이트 기준이다. 클라이언트는 base64로 보내므로 요청 본문에서는 약 4/3배가 된다.
+// 합계 3MB → base64 약 4MB라서, 대화 기록을 더해도 Vercel 함수 요청 본문 한도(4.5MB) 안에 들어간다.
 
 export const ATTACHMENT_LIMITS = {
   maxCount: 4,
   maxSingleBytes: 3 * 1024 * 1024,
-  maxTotalBytes: 4 * 1024 * 1024,
+  maxTotalBytes: 3 * 1024 * 1024,
   maxTextChars: 30_000,
 } as const;
 

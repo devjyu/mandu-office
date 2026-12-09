@@ -187,7 +187,20 @@ describe("parseAttachments - 개수·용량 한도", () => {
   it("합계가 maxTotalBytes를 넘으면 거절한다", () => {
     const half = ATTACHMENT_LIMITS.maxTotalBytes / 2;
     expect(parseAttachments([pngOfSize(half, "a.png"), pngOfSize(half, "b.png")]).ok).toBe(true);
-    expectError([pngOfSize(half, "a.png"), pngOfSize(half + 1, "b.png")], /합계가 너무 커요.*4MB/);
+    expectError([pngOfSize(half, "a.png"), pngOfSize(half + 1, "b.png")], /합계가 너무 커요.*3MB/);
+  });
+
+  it("한도가 Vercel 요청 본문 한도(4.5MB) 안에 들어간다", () => {
+    expect(ATTACHMENT_LIMITS.maxSingleBytes).toBe(3 * 1024 * 1024);
+    expect(ATTACHMENT_LIMITS.maxTotalBytes).toBe(3 * 1024 * 1024);
+    // base64는 3바이트를 4글자로 늘린다. 대화 기록 등 나머지 본문용으로 0.5MB 여유를 남긴다.
+    const base64Total = Math.ceil(ATTACHMENT_LIMITS.maxTotalBytes / 3) * 4;
+    expect(base64Total).toBeLessThanOrEqual(4.5 * 1024 * 1024 - 0.5 * 1024 * 1024);
+  });
+
+  it("단일 한도를 꽉 채운 파일이 있으면 다른 파일은 1바이트도 더 받지 않는다", () => {
+    const tiny = { name: "tiny.txt", mime: "text/plain", data: Buffer.from("a").toString("base64") };
+    expectError([pngOfSize(ATTACHMENT_LIMITS.maxSingleBytes, "full.png"), tiny], /합계가 너무 커요/);
   });
 
   it("용량 검사는 base64 패딩을 고려해 실제 바이트로 계산한다", () => {
