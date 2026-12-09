@@ -3,16 +3,17 @@ import {
   DOCX_MIME,
   IMAGE_MIMES,
   PDF_MIME,
+  PDF_NOT_SUPPORTED_MESSAGE,
   TEXT_MIMES,
   type ImageMime,
   type ValidatedAttachment,
 } from "@/lib/attachment-types";
 
+export { PDF_NOT_SUPPORTED_MESSAGE };
+
 export type ParseAttachmentsResult =
   | { ok: true; attachments: ValidatedAttachment[] }
   | { ok: false; error: string };
-
-export const PDF_NOT_SUPPORTED_MESSAGE = "PDF 첨부는 다음 업데이트에서 지원 예정이에요.";
 
 const MAX_NAME_LENGTH = 255;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;

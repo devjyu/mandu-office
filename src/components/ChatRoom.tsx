@@ -7,9 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { AttachmentBadges, AttachmentTray } from "@/components/AttachmentTray";
 import BoardView from "@/components/BoardView";
 import DelegationTraces from "@/components/DelegationTrace";
 import Linkified from "@/components/Linkified";
@@ -37,9 +40,22 @@ import {
   type DelegationTrace,
   type RoomId,
 } from "@/lib/chat";
+import {
+  ATTACHMENT_ACCEPT,
+  checkSelection,
+  parseAttachmentBadges,
+  pickPastedImages,
+  readFileAsBase64,
+  resolveSendContent,
+  toRawAttachments,
+  type AttachmentBadge,
+  type PendingAttachment,
+} from "@/lib/client-attachments";
 import { parseDelegations } from "@/lib/delegation";
 
 interface Entry extends ChatMessage {
+  /** 사용자 메시지에 첨부한 파일(이름·종류). 화면 표시에만 쓰고 대화 기록으로는 보내지 않는다. */
+  attachments?: AttachmentBadge[];
   id: number;
   agent?: AgentId;
   /** DB의 created_at 원문. '이전 대화 보기'의 커서와 날짜 구분선에 쓴다. */
@@ -125,7 +141,7 @@ function parseRows(rows: unknown[]): Entry[] {
   const result: Entry[] = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
-    const { role, content, agent, created_at, delegations } = row as Record<
+    const { role, content, agent, created_at, delegations, attachments_meta } = row as Record<
       string,
       unknown
     >;
@@ -142,6 +158,11 @@ function parseRows(rows: unknown[]): Entry[] {
     if (role === "assistant") {
       const traces = parseDelegations(delegations);
       if (traces) entry.delegations = traces;
+    }
+    // 첨부 메타데이터는 사용자 행에만 붙는다.
+    if (role === "user") {
+      const badges = parseAttachmentBadges(attachments_meta);
+      if (badges) entry.attachments = badges;
     }
     result.push(entry);
   }
@@ -209,6 +230,13 @@ export default function ChatRoom({
   const [pendingAgent, setPendingAgent] = useState<AgentId | null>(null);
   const [errorAgent, setErrorAgent] = useState<AgentId | null>(null);
   const [meeting, setMeeting] = useState<AgentId[]>([]);
+  // 입력창 위에 대기 중인 첨부, 파일을 읽는 중인지, 첨부 안내 문구, 드래그 중인지
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [readingFiles, setReadingFiles] = useState(false);
+  const [attachNotices, setAttachNotices] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentSeq = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -445,20 +473,107 @@ export default function ChatRoom({
     insertTag(tag, { focus: false });
   }
 
+  /**
+   * 고른·붙여넣은·끌어다 놓은 파일을 한도 안에서 받아 base64로 읽고 대기 목록에 넣는다.
+   * 읽는 동안에는 새 파일을 받지 않는다(한도 계산이 어긋나지 않게).
+   */
+  async function addFiles(files: File[]) {
+    if (files.length === 0) return;
+    if (readingFiles) {
+      setAttachNotices(["파일을 읽는 중이에요. 잠시 후 다시 시도해 주세요."]);
+      return;
+    }
+    const { accepted, errors } = checkSelection(attachments, files);
+    setAttachNotices(errors);
+    if (accepted.length === 0) return;
+
+    setReadingFiles(true);
+    try {
+      const results = await Promise.allSettled(
+        accepted.map(async ({ file, mime, kind }) => ({
+          id: attachmentSeq.current++,
+          name: file.name || `붙여넣은 이미지.${mime.split("/")[1]}`,
+          mime,
+          kind,
+          size: file.size,
+          data: await readFileAsBase64(file),
+        })),
+      );
+      const read: PendingAttachment[] = [];
+      const failed: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") read.push(result.value);
+        else failed.push(`"${accepted[index].file.name}" 파일을 읽지 못했어요.`);
+      });
+      setAttachments((current) => [...current, ...read]);
+      if (failed.length > 0) setAttachNotices((current) => [...current, ...failed]);
+    } finally {
+      setReadingFiles(false);
+    }
+  }
+
+  function removeAttachment(id: number) {
+    setAttachments((current) => current.filter((item) => item.id !== id));
+    setAttachNotices([]);
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const { clipboardData } = event;
+    const images = pickPastedImages(
+      Array.from(clipboardData.files),
+      clipboardData.getData("text/plain").length > 0,
+    );
+    if (images.length === 0) return; // 일반 텍스트 붙여넣기
+    event.preventDefault();
+    addFiles(images);
+  }
+
+  function hasDraggedFiles(event: DragEvent) {
+    return Array.from(event.dataTransfer.types).includes("Files");
+  }
+
+  function handleDragOver(event: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dragging) setDragging(true);
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLElement>) {
+    // 자식 요소로 옮겨 갈 때도 dragleave가 오므로, 영역 밖으로 나갈 때만 해제한다.
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    setDragging(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    setDragging(false);
+    addFiles(Array.from(event.dataTransfer.files));
+  }
+
   async function send() {
-    const content = input.trim();
-    if (!content || pending || !loaded) return;
+    const sending = attachments;
+    // 텍스트 없이 첨부만 있으면 기본 문구로 보낸다.
+    const content = resolveSendContent(input, sending.length);
+    if (!content || pending || !loaded || readingFiles) return;
 
     // 서버 라우팅과 같은 규칙으로 추정한 응답 에이전트. 맵에서 busy로 보여 준다.
     const target = resolveTargetAgent(content, room);
 
     const userEntry: Entry = { id: nextId.current++, role: "user", content };
-    // 문맥은 현재 방에서 불러온 오늘 대화만 보낸다.
+    if (sending.length > 0) {
+      userEntry.attachments = sending.map(({ name, kind }) => ({ name, kind }));
+    }
+    // 문맥은 현재 방에서 불러온 오늘 대화만 보낸다. 첨부는 이번 메시지 것만 따로 보낸다.
     const history = [...entries.filter((e) => !e.failed), userEntry].map(
       ({ role, content }) => ({ role, content }),
     );
     setEntries((current) => [...current, userEntry]);
     setInput("");
+    setAttachments([]);
+    setAttachNotices([]);
     setPending(true);
     setPendingAgent(target);
     setErrorAgent(null);
@@ -466,6 +581,10 @@ export default function ChatRoom({
 
     const fail = (message: string) => {
       setErrorAgent(target);
+      // 보낸 첨부를 다시 보낼 수 있게 대기 목록으로 되돌린다. (그사이 새로 고른 첨부가 있으면 그대로 둔다)
+      if (sending.length > 0) {
+        setAttachments((current) => (current.length > 0 ? current : sending));
+      }
       setEntries((current) => [
         ...current.map((e) =>
           e.id === userEntry.id ? { ...e, failed: true } : e,
@@ -485,7 +604,11 @@ export default function ChatRoom({
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ room, messages: history }),
+        body: JSON.stringify({
+          room,
+          messages: history,
+          ...(sending.length > 0 && { attachments: toRawAttachments(sending) }),
+        }),
       });
       if (response.status === 401) {
         unauthorized = true;
@@ -554,6 +677,7 @@ export default function ChatRoom({
             {AGENT_LABELS[entry.agent] ?? AGENT_LABELS.mandu}
           </span>
         )}
+        {mine && entry.attachments && <AttachmentBadges items={entry.attachments} />}
         <div
           className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-6 whitespace-pre-wrap [overflow-wrap:anywhere] ${
             mine ? "bg-accent text-white" : "border border-border bg-surface"
@@ -683,7 +807,22 @@ export default function ChatRoom({
                 <div ref={bottomRef} />
               </main>
 
-              <footer className="shrink-0 border-t border-border px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] group-data-[kb=true]/shell:pb-3">
+              <footer
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                className={`relative shrink-0 border-t border-border px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] group-data-[kb=true]/shell:pb-3 ${
+                  dragging ? "bg-accent/5" : ""
+                }`}
+              >
+                {dragging && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-1 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-background/80 text-sm font-medium text-accent"
+                  >
+                    여기에 놓으면 첨부돼요
+                  </div>
+                )}
                 {/* 태그가 많아도 줄바꿈 없이 가로로 스크롤한다. */}
                 <div className="-mx-3 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                   {TAGS.map((tag) => (
@@ -697,6 +836,13 @@ export default function ChatRoom({
                     </button>
                   ))}
                 </div>
+                <AttachmentTray
+                  items={attachments}
+                  reading={readingFiles}
+                  notices={attachNotices}
+                  onRemove={removeAttachment}
+                  onDismissNotices={() => setAttachNotices([])}
+                />
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -704,12 +850,36 @@ export default function ChatRoom({
                   }}
                   className="flex items-end gap-2"
                 >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={ATTACHMENT_ACCEPT}
+                    multiple
+                    hidden
+                    onChange={(event) => {
+                      const files = Array.from(event.target.files ?? []);
+                      // 같은 파일을 다시 고를 수 있도록 값을 비운다.
+                      event.target.value = "";
+                      addFiles(files);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={readingFiles}
+                    aria-label="파일 첨부"
+                    title="파일 첨부 (이미지, txt·md·csv·json, docx)"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-border bg-surface text-2xl leading-none text-muted active:opacity-60 disabled:opacity-40"
+                  >
+                    +
+                  </button>
                   {/* 16px 미만이면 iOS Safari가 포커스할 때 화면을 확대한다. */}
                   <textarea
                     ref={inputRef}
                     value={input}
                     onChange={(event) => setInput(event.target.value)}
                     onKeyDown={handleKeyDown}
+                    onPaste={handlePaste}
                     rows={1}
                     placeholder={`${defaultAgentLabel}에게 메시지 입력`}
                     aria-label="메시지 입력"
@@ -717,7 +887,12 @@ export default function ChatRoom({
                   />
                   <button
                     type="submit"
-                    disabled={!input.trim() || pending || !loaded}
+                    disabled={
+                      (!input.trim() && attachments.length === 0) ||
+                      pending ||
+                      !loaded ||
+                      readingFiles
+                    }
                     className="h-11 shrink-0 rounded-2xl bg-accent px-4 font-semibold text-white disabled:opacity-40"
                   >
                     전송

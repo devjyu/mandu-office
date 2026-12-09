@@ -135,7 +135,7 @@ export function supabaseMessages(init: RequestInitLike = {}): Promise<Response> 
 export async function listMessages(room?: RoomId): Promise<MessageRow[]> {
   const roomFilter = room ? `&room=eq.${room}` : "";
   const response = await supabaseMessages({
-    query: `select=id,role,agent,content,room,delegations,created_at${roomFilter}&order=created_at.asc,id.asc`,
+    query: `select=id,role,agent,content,room,delegations,attachments_meta,created_at${roomFilter}&order=created_at.asc,id.asc`,
   });
   return (await response.json()) as MessageRow[];
 }
