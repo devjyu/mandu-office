@@ -30,6 +30,8 @@ import { runVaultReadTool } from "@/lib/vault-read-tool";
 import { runTaskQueryTool } from "@/lib/task-tool";
 import { runMemoryTool } from "@/lib/memory-tool";
 import { webSearch } from "@/lib/web-search";
+import { runPeopleTool } from "@/lib/people-tool";
+import { runWorkoutTool } from "@/lib/workout-tool";
 import { MAX_TOOL_ROUNDS } from "./common";
 import type { UserContext } from "./context";
 import { buildSubAgentPrompt, buildSystemPrompt } from "./prompt";
@@ -233,6 +235,15 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
       case "list_obsidian":
       case "read_obsidian":
         content = await runVaultReadTool(call.name, input, env.vaultFolders);
+        break;
+      case "list_people":
+      case "save_person":
+      case "log_contact":
+        content = await runPeopleTool(call.name, input);
+        break;
+      case "list_workouts":
+      case "log_workout":
+        content = await runWorkoutTool(call.name, input);
         break;
       case "web_search":
         content = await webSearch(parseWebSearchInput(input));
