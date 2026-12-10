@@ -13,6 +13,7 @@ const DEFAULT_AGENT = "mandu";
 
 export const VAULT_FOLDERS = [
   "00_Inbox",
+  "00_Profile",
   "01_Wedding",
   "02_Pets",
   "03_Finance",
@@ -20,6 +21,7 @@ export const VAULT_FOLDERS = [
   "05_Study",
   "06_Schedule",
   "07_Projects",
+  "08_People",
 ] as const;
 export type VaultFolder = (typeof VAULT_FOLDERS)[number];
 
@@ -29,6 +31,7 @@ export type VaultMode = (typeof VAULT_MODES)[number];
 /** frontmatter의 category 값. 할 일 보드 카테고리와 맞춘다. */
 const FOLDER_CATEGORY: Record<VaultFolder, string> = {
   "00_Inbox": "미분류",
+  "00_Profile": "프로필",
   "01_Wedding": "웨딩",
   "02_Pets": "반려견",
   "03_Finance": "재테크",
@@ -36,6 +39,7 @@ const FOLDER_CATEGORY: Record<VaultFolder, string> = {
   "05_Study": "업무·공부",
   "06_Schedule": "일정",
   "07_Projects": "프로젝트",
+  "08_People": "인맥",
 };
 
 const MODE_LABEL: Record<VaultMode, string> = {
