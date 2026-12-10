@@ -32,6 +32,7 @@ import { runMemoryTool } from "@/lib/memory-tool";
 import { webSearch } from "@/lib/web-search";
 import { runPeopleTool } from "@/lib/people-tool";
 import { runWorkoutTool } from "@/lib/workout-tool";
+import { runFinanceTool } from "@/lib/finance-tool";
 import { MAX_TOOL_ROUNDS } from "./common";
 import type { UserContext } from "./context";
 import { buildSubAgentPrompt, buildSystemPrompt } from "./prompt";
@@ -240,6 +241,10 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
       case "save_person":
       case "log_contact":
         content = await runPeopleTool(call.name, input);
+        break;
+      case "read_finance":
+      case "add_transaction":
+        content = await runFinanceTool(call.name, input, env.agent);
         break;
       case "list_workouts":
       case "log_workout":
