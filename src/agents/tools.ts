@@ -16,6 +16,7 @@ import type { VaultFolder } from "@/lib/vault";
 import type { WebSearchParams } from "@/lib/web-search";
 import { PEOPLE_READ_TOOLS, PEOPLE_WRITE_TOOLS } from "@/lib/people-tool";
 import { WORKOUT_READ_TOOLS, WORKOUT_WRITE_TOOLS } from "@/lib/workout-tool";
+import { buildFinanceReadTool, FINANCE_TABS, FINANCE_WRITE_TOOLS } from "@/lib/finance-tool";
 
 /**
  * 전문 에이전트(위임 대상)가 읽을 수 있는 vault 폴더. 만두에게 위임받을 때와 직접 불릴 때 모두 같다.
@@ -36,6 +37,9 @@ export const AGENT_VAULT_FOLDERS: Record<DelegateTarget, readonly VaultFolder[]>
 const AGENT_DATA_TOOLS: Partial<Record<DelegateTarget, { read: ToolDef[]; write: ToolDef[] }>> = {
   kanu: { read: PEOPLE_READ_TOOLS, write: PEOPLE_WRITE_TOOLS },
   uyu: { read: WORKOUT_READ_TOOLS, write: WORKOUT_WRITE_TOOLS },
+  hodu: { read: [buildFinanceReadTool(FINANCE_TABS)], write: FINANCE_WRITE_TOOLS },
+  // 메리는 결혼 예산만 읽는다. 기록은 호두나 만두가 한다.
+  merry: { read: [buildFinanceReadTool(["결혼예산"])], write: [] },
 };
 
 export function subAgentToolsFor(agent: DelegateTarget): ToolDef[] {
@@ -245,7 +249,7 @@ export function toolsFor(agent: AgentId): ToolDef[] {
   ];
   if (agent === "dev") return [...DEV_TOOLS, ...shared];
   if (agent === "mandu") {
-    // 만두는 위임받은 에이전트 대신 저장·기록을 맡으므로 인맥·운동 도구를 모두 갖는다.
+    // 만두는 위임받은 에이전트 대신 저장·기록을 맡으므로 인맥·운동·가계부 도구를 모두 갖는다.
     return [
       ...DELEGATION_TOOLS,
       ...shared,
@@ -253,6 +257,8 @@ export function toolsFor(agent: AgentId): ToolDef[] {
       ...PEOPLE_WRITE_TOOLS,
       ...WORKOUT_READ_TOOLS,
       ...WORKOUT_WRITE_TOOLS,
+      buildFinanceReadTool(FINANCE_TABS),
+      ...FINANCE_WRITE_TOOLS,
     ];
   }
   if (isDelegateTarget(agent)) {

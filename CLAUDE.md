@@ -23,6 +23,8 @@
 | `src/lib/supabase.ts` | Supabase REST 호출(messages, memories, tasks). service role 키, 서버 전용 |
 | `src/lib/vault*.ts` | Obsidian vault(GitHub 저장소) 저장·목록·읽기 도구. 폴더 목록은 `vault.ts`의 `VAULT_FOLDERS` |
 | `src/lib/{memory,task}-tool.ts`, `web-search.ts` | 에이전트 도구(공용 기억, 할 일, Tavily 검색) |
+| `src/lib/{people,workout}-tool.ts` | 카누의 인맥(people 표), 우유의 운동·체중(workout_logs 표) 도구 |
+| `src/lib/google-sheets.ts`, `finance-tool.ts` | 가계부 구글 시트(서비스 계정). 호두는 전체 탭 조회·거래 기록, 메리는 결혼예산 탭만 조회 |
 | `src/lib/delegation.ts` | 만두의 하위 에이전트 위임 |
 | `src/lib/*attachments*.ts`, `docx-text.ts` | 파일 첨부 검증·변환(합계 3MB) |
 | `src/components/` | `OfficeShell`(레이아웃), `OfficeMap`(캐릭터 맵), `ChatRoom`, `BoardView` |
