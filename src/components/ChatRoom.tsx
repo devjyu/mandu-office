@@ -24,17 +24,11 @@ import {
   AGENT_LABELS,
   DEFAULT_ROOM,
   DEV_TAG,
-  DUBU_TAG,
-  HODU_TAG,
-  KANU_TAG,
-  MANDU_TAG,
-  MERRY_TAG,
-  PIXIE_TAG,
   ROOM_DEFAULT_AGENT,
   ROOM_LABELS,
   TAGS,
-  UYU_TAG,
   kstDay,
+  resolveAgentForMessage,
   type AgentId,
   type ChatMessage,
   type DelegationTrace,
@@ -70,31 +64,11 @@ interface Entry extends ChatMessage {
 const MEETING_DURATION_MS = 5_000;
 
 /**
- * 메시지 시작 태그와 에이전트의 대응. 서버(src/app/api/chat/route.ts)의 TAG_AGENTS와 같은 순서·규칙이다.
- * 서버 쪽 상수가 export되어 있지 않아 이 파일에 복제했다. 서버 라우팅을 바꾸면 함께 고쳐야 한다.
- */
-const TAG_AGENTS: ReadonlyArray<readonly [string, AgentId]> = [
-  [DEV_TAG, "dev"],
-  [PIXIE_TAG, "pixie"],
-  [MANDU_TAG, "mandu"],
-  [MERRY_TAG, "merry"],
-  [KANU_TAG, "kanu"],
-  [DUBU_TAG, "dubu"],
-  [HODU_TAG, "hodu"],
-  [UYU_TAG, "uyu"],
-];
-
-/**
- * 전송 시점에 응답할 에이전트를 추정한다. 서버의 resolveAgent와 같은 규칙이다.
- * (trimStart 후 태그로 시작하면 그 에이전트, 없으면 방의 기본 에이전트)
+ * 전송 시점에 응답할 에이전트를 추정한다. 서버와 같은 규칙(resolveAgentForMessage)을 쓴다.
  * 서버가 실제로 어떻게 라우팅했는지는 응답이 와야 알 수 있는 추정치다.
  */
 export function resolveTargetAgent(input: string, room: RoomId): AgentId {
-  const text = input.trimStart();
-  for (const [tag, agent] of TAG_AGENTS) {
-    if (text.startsWith(tag)) return agent;
-  }
-  return ROOM_DEFAULT_AGENT[room];
+  return resolveAgentForMessage(input, room);
 }
 
 export interface PresenceSource {

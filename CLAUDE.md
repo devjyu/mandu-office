@@ -11,10 +11,14 @@
 
 | 경로 | 역할 |
 | --- | --- |
-| `src/app/api/chat/route.ts` | 채팅 API 전체(약 900줄): 에이전트 프롬프트, 도구 정의, 위임 루프. 1단계에서 `src/agents/<이름>.ts`로 분리 예정 |
+| `src/app/api/chat/route.ts` | 채팅 API: 요청 검증, 첨부, 대화 저장. 실행은 `src/agents/runtime.ts`에 맡긴다 |
+| `src/agents/<id>.ts` | 에이전트별 페르소나 프롬프트 |
+| `src/agents/prompt.ts` | 프롬프트 조립(페르소나 + 도구 안내 + 공용 기억), `SYSTEM_PROMPTS` |
+| `src/agents/tools.ts` | 도구 정의와 에이전트별 도구 권한(`toolsFor`) |
+| `src/agents/runtime.ts` | 도구 실행(`runTool`), 만두의 위임(`ask_agent`), `runAgent` |
 | `src/app/api/{auth,messages,tasks}/route.ts` | 잠금, 대화 기록, 할 일 보드 API |
-| `src/lib/chat.ts` | `AgentId`, 에이전트 표시 이름, `ROOMS`, `TASK_CATEGORIES` (클라이언트와 공용) |
-| `src/lib/llm/` | 모델 어댑터. `index.ts`가 `*_MODEL`/`*_FALLBACK_MODEL` 환경변수로 provider·모델을 고른다 |
+| `src/lib/chat.ts` | 에이전트 registry(`AGENT_REGISTRY`: id·이름·이모지·태그·위임 가능 여부), `ROOMS`, `TASK_CATEGORIES` (클라이언트와 공용) |
+| `src/lib/llm/` | 모델 어댑터. `index.ts`가 `<ID>_MODEL`/`<ID>_FALLBACK_MODEL` 환경변수로 provider·모델을 고른다 |
 | `src/lib/supabase.ts` | Supabase REST 호출(messages, memories, tasks). service role 키, 서버 전용 |
 | `src/lib/vault*.ts` | Obsidian vault(GitHub 저장소) 저장·목록·읽기 도구. 폴더 목록은 `vault.ts`의 `VAULT_FOLDERS` |
 | `src/lib/{memory,task}-tool.ts`, `web-search.ts` | 에이전트 도구(공용 기억, 할 일, Tavily 검색) |
@@ -22,6 +26,13 @@
 | `src/lib/*attachments*.ts`, `docx-text.ts` | 파일 첨부 검증·변환(합계 3MB) |
 | `src/components/` | `OfficeShell`(레이아웃), `OfficeMap`(캐릭터 맵), `ChatRoom`, `BoardView` |
 | `supabase/migrations/` | 수동 실행 SQL. 새 변경은 새 파일로 추가 |
+
+## 새 에이전트 추가
+
+1. `src/lib/chat.ts`의 `AGENT_REGISTRY`에 한 줄 추가(위임 대상이면 `delegatable: true`, `role`)
+2. `src/agents/<id>.ts`에 프롬프트를 만들고 `src/agents/prompt.ts`의 `SYSTEM_PROMPTS`에 연결
+3. typecheck가 알려 주는 `Record<AgentId, …>`(오피스 맵 좌표·목걸이 등)를 채운다
+4. `.env.example`에 `<ID>_MODEL`, `<ID>_FALLBACK_MODEL` 추가
 
 ## 규칙
 

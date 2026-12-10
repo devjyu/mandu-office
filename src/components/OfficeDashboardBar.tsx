@@ -1,18 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import {
-  AGENT_LABELS,
-  DEV_TAG,
-  DUBU_TAG,
-  HODU_TAG,
-  KANU_TAG,
-  MANDU_TAG,
-  MERRY_TAG,
-  PIXIE_TAG,
-  UYU_TAG,
-  type AgentId,
-} from "@/lib/chat";
+import { AGENT_LABELS, AGENT_TAGS, type AgentId } from "@/lib/chat";
 import type { AgentPresence } from "./OfficeMap";
 
 export type AlertKind = "busy" | "error";
@@ -45,17 +34,6 @@ const MAP_ORDER = [
   "hodu",
   "uyu",
 ] as const satisfies readonly AgentId[];
-
-const AGENT_TAG: Record<AgentId, string> = {
-  dev: DEV_TAG,
-  pixie: PIXIE_TAG,
-  mandu: MANDU_TAG,
-  merry: MERRY_TAG,
-  kanu: KANU_TAG,
-  dubu: DUBU_TAG,
-  hodu: HODU_TAG,
-  uyu: UYU_TAG,
-};
 
 /** 날짜 갱신 주기(ms). 자정을 넘겨도 날짜가 바뀌게 한다. */
 const DATE_REFRESH_MS = 60_000;
@@ -168,7 +146,7 @@ function AgentPill({ alert, display, onSelectAgent }: AgentPillProps) {
       aria-label={`${name} ${isError ? "오류" : "작업 중"}, 멘션하기`}
       // 입력창 포커스가 빠져 키보드가 내려가지 않게 한다.
       onMouseDown={(event) => event.preventDefault()}
-      onClick={() => onSelectAgent(AGENT_TAG[id], id)}
+      onClick={() => onSelectAgent(AGENT_TAGS[id], id)}
       className={`${display} h-11 min-w-0 shrink touch-manipulation items-center rounded-full px-0.5 [-webkit-tap-highlight-color:transparent] active:scale-95 motion-reduce:active:scale-100 ${PILL_FOCUS}`}
     >
       {pill}

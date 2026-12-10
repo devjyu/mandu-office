@@ -8,18 +8,7 @@ import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import {
-  AGENT_LABELS,
-  DEV_TAG,
-  DUBU_TAG,
-  HODU_TAG,
-  KANU_TAG,
-  MANDU_TAG,
-  MERRY_TAG,
-  PIXIE_TAG,
-  UYU_TAG,
-  type AgentId,
-} from "@/lib/chat";
+import { AGENT_LABELS, AGENT_TAGS, type AgentId } from "@/lib/chat";
 
 export type AgentStatus = "idle" | "busy" | "error";
 
@@ -182,17 +171,6 @@ const MOTION_CSS = `
 }
 `;
 
-const AGENT_TAG: Record<AgentId, string> = {
-  dev: DEV_TAG,
-  pixie: PIXIE_TAG,
-  mandu: MANDU_TAG,
-  merry: MERRY_TAG,
-  kanu: KANU_TAG,
-  dubu: DUBU_TAG,
-  hodu: HODU_TAG,
-  uyu: UYU_TAG,
-};
-
 const STATUS_TEXT: Record<AgentStatus, string> = {
   idle: "대기 중",
   busy: "응답 중",
@@ -260,7 +238,7 @@ function pickBubbles(
   MAP_ORDER.forEach((id, order) => {
     const p = presence[id];
     if (id === tappedId) {
-      candidates.push({ id, text: `${AGENT_TAG[id]} 추가`, priority: 0, order });
+      candidates.push({ id, text: `${AGENT_TAGS[id]} 추가`, priority: 0, order });
     } else if (p?.bubble && p.status === "error") {
       candidates.push({ id, text: p.bubble, priority: 1, order });
     } else if (p?.bubble && p.status === "busy") {
@@ -590,7 +568,7 @@ export default function OfficeMap({
   }, []);
 
   const select = (id: AgentId) => {
-    onSelectAgent(AGENT_TAG[id], id);
+    onSelectAgent(AGENT_TAGS[id], id);
   };
 
   // 맵 위 캐릭터는 탭 확인 말풍선도 함께 띄운다. 다시 탭하면 타이머를 리셋한다.

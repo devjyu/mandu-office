@@ -1,4 +1,4 @@
-import type { AgentId } from "@/lib/chat";
+import { AGENT_IDS, type AgentId } from "@/lib/chat";
 import { runClaude } from "./anthropic";
 import { runGemini } from "./gemini";
 import { runOpenAI } from "./openai";
@@ -34,32 +34,21 @@ export function newRunDeadline(): number {
   return Date.now() + RUN_BUDGET_MS;
 }
 
+/** 에이전트 id로 환경변수 이름을 만든다. 예: ("merry", "_MODEL") → MERRY_MODEL */
+function envNames(suffix: string): Record<AgentId, string> {
+  return Object.fromEntries(
+    AGENT_IDS.map((id) => [id, `${id.toUpperCase()}${suffix}`]),
+  ) as Record<AgentId, string>;
+}
+
 /** 에이전트별 모델 지정 환경변수. 값 형식은 `provider:모델ID`(예: openai:<모델 ID>). */
-const MODEL_ENV: Record<AgentId, string> = {
-  dev: "DEV_MODEL",
-  pixie: "PIXIE_MODEL",
-  mandu: "MANDU_MODEL",
-  merry: "MERRY_MODEL",
-  kanu: "KANU_MODEL",
-  dubu: "DUBU_MODEL",
-  hodu: "HODU_MODEL",
-  uyu: "UYU_MODEL",
-};
+const MODEL_ENV = envNames("_MODEL");
 
 /**
  * 에이전트별 대체 모델 환경변수. 값은 모델 ID 또는 `provider:모델ID`이고,
  * provider는 기본 모델과 같아야 한다.
  */
-const FALLBACK_ENV: Record<AgentId, string> = {
-  dev: "DEV_FALLBACK_MODEL",
-  pixie: "PIXIE_FALLBACK_MODEL",
-  mandu: "MANDU_FALLBACK_MODEL",
-  merry: "MERRY_FALLBACK_MODEL",
-  kanu: "KANU_FALLBACK_MODEL",
-  dubu: "DUBU_FALLBACK_MODEL",
-  hodu: "HODU_FALLBACK_MODEL",
-  uyu: "UYU_FALLBACK_MODEL",
-};
+const FALLBACK_ENV = envNames("_FALLBACK_MODEL");
 
 const PROVIDERS: ReadonlySet<string> = new Set(["claude", "openai", "gemini"]);
 
