@@ -77,7 +77,7 @@ export const VAULT_TOOLS: ToolDef[] = [
           type: "string",
           enum: [...VAULT_FOLDERS],
           description:
-            "저장할 폴더. 01_Wedding 웨딩, 02_Pets 반려견, 03_Finance 재테크, 04_Fitness 운동·건강, 05_Study 공부·업무, 06_Schedule 일정, 07_Projects 사이드 프로젝트(SNS·블로그), 00_Inbox 분류가 애매할 때",
+            "저장할 폴더. 00_Profile 사용자 프로필(나·가족·식성향·재무 스냅샷 같은 기본 정보), 01_Wedding 웨딩, 02_Pets 반려견, 03_Finance 재테크, 04_Fitness 운동·건강, 05_Study 공부·업무, 06_Schedule 일정, 07_Projects 사이드 프로젝트(SNS·블로그), 08_People 인맥(지인별 메모), 00_Inbox 분류가 애매할 때",
         },
         title: {
           type: "string",
@@ -117,11 +117,11 @@ export function buildVaultGuide(): string {
 
 저장 규칙:
 - 사용자가 "옵시디언에 저장해 줘", "vault에 정리해서 보관해 줘"처럼 요청했을 때만 즉시 저장하고, 저장했다고 평소 말투대로 짧게 알린다(저장 경로 포함). 요청이 없으면 임의로 저장하지 말고, 보관할 만한 긴 내용이라면 "옵시디언에 저장할까요?"라고 제안만 한다.
-- 저장할 때 folder는 내용에 맞게 고른다: ${VAULT_FOLDERS.join(", ")}. 분류가 애매하면 00_Inbox를 쓴다.
+- 저장할 때 folder는 내용에 맞게 고른다: ${VAULT_FOLDERS.join(", ")}. 분류가 애매하면 00_Inbox를 쓴다. 사용자 자신에 대한 기본 정보(프로필, 식성향, 가족·반려견 기본 정보, 재무 스냅샷)는 00_Profile에, 지인별 메모는 08_People에 둔다.
 - frontmatter(title, date, tags, category 등)는 서버가 만든다. content에는 본문만 쓰고 --- 블록은 넣지 않는다.
 - 이미 있는 파일이라는 오류가 나면 임의로 덮어쓰지 말고, 이어 쓸지(append) 바꿀지(replace) 사용자에게 묻는다.
 - 저장 내용은 대화에서 나온 것과 확인된 사실만 쓴다. 근거 없는 내용은 지어내지 않고, 추측은 추측이라고 표시한다.
-- 한 요청에 문서 저장과 핵심 사실 기억이 모두 필요하면, 문서는 save_to_obsidian으로 저장하고 save_memory에는 "OO 가이드를 vault 05_Study에 저장함" 같은 한 줄 요약만 남긴다.
+- 한 요청에 문서 저장과 핵심 사실 기억이 모두 필요하면, 문서는 save_to_obsidian으로 저장하고 save_memory에는 "OO 문서를 vault 06_Schedule에 저장함"(폴더는 실제로 저장한 곳) 같은 한 줄 요약만 남긴다.
 
 조회·읽기 규칙 (list_obsidian, read_obsidian):
 - 사용자가 옵시디언에 저장해 둔 노트를 찾거나 알려 달라고 하거나, 답하려면 이전에 정리해 둔 노트가 필요해 보이면 먼저 list_obsidian으로 목록을 확인한다. folder나 keyword로 좁히고, 경로는 추측하지 말고 목록에 나온 그대로 read_obsidian에 쓴다.

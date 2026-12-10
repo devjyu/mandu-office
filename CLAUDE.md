@@ -1,0 +1,36 @@
+# 만두 오피스: 작업 안내
+
+이 파일은 세션마다 코드베이스를 다시 탐색하지 않도록 구조와 규칙을 요약한다. 구조가 바뀌면 이 파일도 같이 고친다.
+
+## 명령
+
+- `npm run lint` · `npm run typecheck` · `npm test` (vitest). CI가 PR마다 이 셋을 돌린다. 커밋 전에 셋 다 통과시킨다.
+- 테스트 하나만: `npx vitest run src/lib/vault-read.test.ts`
+
+## 구조
+
+| 경로 | 역할 |
+| --- | --- |
+| `src/app/api/chat/route.ts` | 채팅 API 전체(약 900줄): 에이전트 프롬프트, 도구 정의, 위임 루프. 1단계에서 `src/agents/<이름>.ts`로 분리 예정 |
+| `src/app/api/{auth,messages,tasks}/route.ts` | 잠금, 대화 기록, 할 일 보드 API |
+| `src/lib/chat.ts` | `AgentId`, 에이전트 표시 이름, `ROOMS`, `TASK_CATEGORIES` (클라이언트와 공용) |
+| `src/lib/llm/` | 모델 어댑터. `index.ts`가 `*_MODEL`/`*_FALLBACK_MODEL` 환경변수로 provider·모델을 고른다 |
+| `src/lib/supabase.ts` | Supabase REST 호출(messages, memories, tasks). service role 키, 서버 전용 |
+| `src/lib/vault*.ts` | Obsidian vault(GitHub 저장소) 저장·목록·읽기 도구. 폴더 목록은 `vault.ts`의 `VAULT_FOLDERS` |
+| `src/lib/{memory,task}-tool.ts`, `web-search.ts` | 에이전트 도구(공용 기억, 할 일, Tavily 검색) |
+| `src/lib/delegation.ts` | 만두의 하위 에이전트 위임 |
+| `src/lib/*attachments*.ts`, `docx-text.ts` | 파일 첨부 검증·변환(합계 3MB) |
+| `src/components/` | `OfficeShell`(레이아웃), `OfficeMap`(캐릭터 맵), `ChatRoom`, `BoardView` |
+| `supabase/migrations/` | 수동 실행 SQL. 새 변경은 새 파일로 추가 |
+
+## 규칙
+
+- 코드 주석, 커밋 메시지, 사용자에게 보이는 문구는 한국어로 쓴다. 커밋은 `feat:`/`fix:`/`chore:` 접두사를 붙인다.
+- 새 환경변수를 읽으면 `.env.example`에 주석과 함께 추가한다.
+- 새 DB 컬럼·테이블은 `supabase/migrations/`에 새 SQL 파일로 추가하고, 배포 순서와 롤백을 머리 주석에 적는다.
+- 머지는 사용자가 직접 한다.
+- 소스 파일은 CRLF 줄바꿈이다. sed 같은 셸 치환보다 편집 도구를 쓴다.
+
+## 로드맵
+
+계획 문서: https://claude.ai/artifact/211aKhS3JsbSUnNXBn9Wq6 (0~4단계, 에이전트 역할, 비용). 작업 전에 해당 단계 항목을 확인한다.
