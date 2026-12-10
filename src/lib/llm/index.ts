@@ -13,6 +13,7 @@ export {
   LlmApiError,
   type AgentRunParams,
   type LlmMessage,
+  type LlmUsage,
   type Provider,
   type ToolCall,
   type ToolDef,

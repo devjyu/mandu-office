@@ -95,7 +95,7 @@ interface RequestInitLike {
 
 /** Supabase REST(PostgREST) 호출. 서버에서만 사용한다(service role 키). */
 async function supabaseRequest(
-  table: "messages" | "memories" | "tasks",
+  table: "messages" | "memories" | "tasks" | "llm_usage",
   init: RequestInitLike = {},
 ): Promise<Response> {
   const { cleanBaseUrl, key } = config();
@@ -254,6 +254,22 @@ export async function deleteMemoryById(
   });
   const rows = await readMemoryRecords(response);
   return rows[0] ?? null;
+}
+
+/** llm_usage 테이블의 한 행(모델 호출 한 번) */
+export interface LlmUsageRow {
+  agent: string;
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  room: string | null;
+}
+
+/** 모델 사용량 여러 행을 한 번에 저장한다. 빈 배열이면 호출하지 않는다. */
+export async function insertLlmUsage(rows: LlmUsageRow[]): Promise<void> {
+  if (rows.length === 0) return;
+  await supabaseRequest("llm_usage", { method: "POST", body: rows, prefer: "return=minimal" });
 }
 
 /** 새 할 일 입력을 검증·정규화한다. 실패하면 사용자에게 보여 줄 오류 메시지를 돌려준다. */

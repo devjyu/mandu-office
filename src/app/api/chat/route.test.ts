@@ -8,6 +8,15 @@ const mocks = vi.hoisted(() => ({
   runAgentLoop: vi.fn(),
   insertMessage: vi.fn(),
   getMemories: vi.fn(),
+  insertLlmUsage: vi.fn(),
+  /** after()로 예약된 작업. 테스트에서 직접 실행한다. */
+  afterTasks: [] as Array<() => unknown>,
+}));
+
+vi.mock("next/server", () => ({
+  after: (task: () => unknown) => {
+    mocks.afterTasks.push(task);
+  },
 }));
 
 vi.mock("@/lib/auth", () => ({ isAuthenticated: mocks.isAuthenticated }));
@@ -19,6 +28,7 @@ vi.mock("@/lib/supabase", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/supabase")>()),
   insertMessage: mocks.insertMessage,
   getMemories: mocks.getMemories,
+  insertLlmUsage: mocks.insertLlmUsage,
 }));
 
 const { POST } = await import("./route");
@@ -99,6 +109,8 @@ beforeEach(() => {
   mocks.runAgentLoop.mockResolvedValue("확인했어요");
   mocks.insertMessage.mockResolvedValue(undefined);
   mocks.getMemories.mockResolvedValue([]);
+  mocks.insertLlmUsage.mockResolvedValue(undefined);
+  mocks.afterTasks.length = 0;
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -260,5 +272,35 @@ describe("POST /api/chat - 기타 요청 검증 순서", () => {
     const response = await post({ room: "general", messages: [], attachments: [] });
     expect(response.status).toBe(400);
     expect((await response.json()).error).toBe("잘못된 요청입니다.");
+  });
+});
+
+describe("POST /api/chat - 모델 사용량 기록", () => {
+  it("응답 뒤(after)에 이 요청의 모델 호출 사용량을 한 번에 저장한다", async () => {
+    mocks.runAgentLoop.mockImplementation(async (_agent: string, params: { onUsage?: (u: unknown) => void }) => {
+      params.onUsage?.({ provider: "gemini", model: "m1", inputTokens: 100, outputTokens: 20 });
+      params.onUsage?.({ provider: "gemini", model: "m1", inputTokens: 150, outputTokens: 30 });
+      return "확인했어요";
+    });
+    expect((await chat()).status).toBe(200);
+    expect(mocks.insertLlmUsage).not.toHaveBeenCalled();
+
+    for (const task of mocks.afterTasks) await task();
+    expect(mocks.insertLlmUsage).toHaveBeenCalledWith([
+      { agent: "mandu", provider: "gemini", model: "m1", input_tokens: 100, output_tokens: 20, room: "general" },
+      { agent: "mandu", provider: "gemini", model: "m1", input_tokens: 150, output_tokens: 30, room: "general" },
+    ]);
+  });
+
+  it("모델 호출이 실패해도 그때까지의 사용량은 저장하고, 저장 실패는 응답에 영향이 없다", async () => {
+    mocks.runAgentLoop.mockImplementation(async (_agent: string, params: { onUsage?: (u: unknown) => void }) => {
+      params.onUsage?.({ provider: "claude", model: "c1", inputTokens: 10, outputTokens: 0 });
+      throw new Error("boom");
+    });
+    mocks.insertLlmUsage.mockRejectedValue(new Error("db down"));
+    expect((await chat()).status).toBe(502);
+    for (const task of mocks.afterTasks) await task();
+    expect(mocks.insertLlmUsage).toHaveBeenCalledTimes(1);
+    expect(mocks.insertLlmUsage.mock.calls[0][0]).toHaveLength(1);
   });
 });

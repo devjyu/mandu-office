@@ -53,6 +53,27 @@ export interface AgentRunParams {
   executeTool: (call: ToolCall) => Promise<ToolOutput>;
   /** 이 시각(epoch ms) 이후에는 재시도하지 않는다. runAgentLoop가 정한다. */
   deadline: number;
+  /** 모델 응답을 받을 때마다 토큰 사용량을 알린다(도구 단계마다 한 번). 선택. */
+  onUsage?: (usage: LlmUsage) => void;
+}
+
+/** 모델 호출 한 번의 토큰 사용량 */
+export interface LlmUsage {
+  provider: Provider;
+  model: string;
+  /** 입력 토큰(캐시 읽기·쓰기 포함) */
+  inputTokens: number;
+  /** 출력 토큰(추론 토큰 포함) */
+  outputTokens: number;
+}
+
+/** 숫자가 아니거나 음수면 0. 응답에 usage가 빠져도 기록이 깨지지 않게 한다. */
+export function tokenCount(...values: unknown[]): number {
+  return values.reduce<number>(
+    (sum, value) =>
+      sum + (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0),
+    0,
+  );
 }
 
 /** provider API가 오류 응답을 돌려줬을 때 던진다. 응답 본문은 로그에만 남기고 여기에는 담지 않는다. */

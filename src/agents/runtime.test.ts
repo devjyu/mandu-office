@@ -147,3 +147,25 @@ describe("직접 불린 에이전트의 vault 읽기", () => {
     expect(params.system).toContain('자격증 합격 코치 "터디"');
   });
 });
+
+describe("토큰 사용량 전달", () => {
+  it("위임받은 에이전트의 사용량은 그 에이전트 id로 들어온다", async () => {
+    mocks.runAgentLoop.mockImplementation(async (agent: string, params: AgentRunParams) => {
+      params.onUsage?.({ provider: "gemini", model: `${agent}-model`, inputTokens: 1, outputTokens: 1 });
+      if (agent === "mandu") {
+        await params.executeTool({ id: "1", name: "ask_agent", input: { agent: "hodu", brief: "예산" } });
+      }
+      return "답";
+    });
+    const seen: string[] = [];
+    await runAgent(
+      [{ role: "user", content: "예산 봐 줘" }],
+      "mandu",
+      { profile: null, memories: [] },
+      [],
+      createDelegationContext(),
+      (agent, usage) => seen.push(`${agent}:${usage.model}`),
+    );
+    expect(seen).toEqual(["mandu:mandu-model", "hodu:hodu-model"]);
+  });
+});
