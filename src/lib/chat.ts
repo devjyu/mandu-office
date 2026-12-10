@@ -1,58 +1,72 @@
 /** 서버와 클라이언트가 함께 쓰는 값 */
-export const DEV_TAG = "#데브";
-export const PIXIE_TAG = "#픽시";
-export const MANDU_TAG = "#만두";
-export const MERRY_TAG = "#메리";
-export const KANU_TAG = "#카누";
-export const DUBU_TAG = "#두부";
-export const HODU_TAG = "#호두";
-export const UYU_TAG = "#우유";
-export const TAGS = [
-  DEV_TAG,
-  PIXIE_TAG,
-  MANDU_TAG,
-  MERRY_TAG,
-  KANU_TAG,
-  DUBU_TAG,
-  HODU_TAG,
-  UYU_TAG,
-] as const;
-
-export type AgentId =
-  | "dev"
-  | "pixie"
-  | "mandu"
-  | "merry"
-  | "kanu"
-  | "dubu"
-  | "hodu"
-  | "uyu";
-
-/** 화면에 표시하는 에이전트 이름(이모지 포함) */
-export const AGENT_LABELS: Record<AgentId, string> = {
-  dev: "🧑‍💻 데브",
-  pixie: "✨ 픽시",
-  mandu: "🥟 만두",
-  merry: "💐 메리",
-  kanu: "☕ 카누",
-  dubu: "🐶 두부",
-  hodu: "🌰 호두",
-  uyu: "🥛 우유",
-};
 
 /**
- * 만두가 업무를 위임할 수 있는 에이전트.
- * 데브(개발), 픽시(UI/UX 설계, #픽시 태그로 직접 호출), 만두 자신은 제외한다.
+ * 에이전트 목록. 에이전트 id·이름·태그·위임 가능 여부는 모두 여기서 나온다.
+ * 새 에이전트를 추가하려면 여기에 한 줄을 넣고 src/agents/<id>.ts에 프롬프트를 만든다.
+ * (오피스 맵 좌표처럼 Record<AgentId, …>로 선언된 곳은 타입 오류로 알려 준다)
+ * - 순서는 태그 버튼과 태그 판별 순서다.
+ * - delegatable: 만두가 ask_agent로 업무를 맡길 수 있는지. role은 위임 안내에 쓰는 담당 영역이다.
  */
-export type DelegateTarget = Exclude<AgentId, "dev" | "pixie" | "mandu">;
+const AGENT_REGISTRY = [
+  { id: "dev", name: "데브", emoji: "🧑‍💻", delegatable: false },
+  { id: "pixie", name: "픽시", emoji: "✨", delegatable: false },
+  { id: "mandu", name: "만두", emoji: "🥟", delegatable: false },
+  { id: "merry", name: "메리", emoji: "💐", delegatable: true, role: "웨딩" },
+  { id: "kanu", name: "카누", emoji: "☕", delegatable: true, role: "일정·인맥" },
+  { id: "dubu", name: "두부", emoji: "🐶", delegatable: true, role: "반려견" },
+  { id: "hodu", name: "호두", emoji: "🌰", delegatable: true, role: "재테크" },
+  { id: "uyu", name: "우유", emoji: "🥛", delegatable: true, role: "운동·건강" },
+] as const;
 
-export const DELEGATE_TARGETS: readonly DelegateTarget[] = [
-  "merry",
-  "kanu",
-  "dubu",
-  "hodu",
-  "uyu",
-];
+type AgentEntry = (typeof AGENT_REGISTRY)[number];
+
+export type AgentId = AgentEntry["id"];
+
+/** 만두가 업무를 위임할 수 있는 에이전트(registry의 delegatable: true). */
+export type DelegateTarget = Extract<AgentEntry, { delegatable: true }>["id"];
+
+function mapAgents<T>(pick: (entry: AgentEntry) => T): Record<AgentId, T> {
+  return Object.fromEntries(AGENT_REGISTRY.map((entry) => [entry.id, pick(entry)])) as Record<
+    AgentId,
+    T
+  >;
+}
+
+export const AGENT_IDS: readonly AgentId[] = AGENT_REGISTRY.map((entry) => entry.id);
+
+/** 프롬프트·오류 메시지에 쓰는 이름(이모지 없음). 예: "메리" */
+export const AGENT_NAMES: Record<AgentId, string> = mapAgents((entry) => entry.name);
+
+/** 화면에 표시하는 에이전트 이름(이모지 포함). 예: "💐 메리" */
+export const AGENT_LABELS: Record<AgentId, string> = mapAgents(
+  (entry) => `${entry.emoji} ${entry.name}`,
+);
+
+/** 메시지 앞에 붙여 에이전트를 직접 부르는 태그. 예: "#메리" */
+export const AGENT_TAGS: Record<AgentId, string> = mapAgents((entry) => `#${entry.name}`);
+
+export const DEV_TAG = AGENT_TAGS.dev;
+export const PIXIE_TAG = AGENT_TAGS.pixie;
+export const MANDU_TAG = AGENT_TAGS.mandu;
+
+/** 태그 목록(registry 순서). */
+export const TAGS: readonly string[] = AGENT_IDS.map((id) => AGENT_TAGS[id]);
+
+/** 메시지 시작 태그와 에이전트의 대응. 서버 라우팅과 클라이언트 추정이 함께 쓴다. */
+export const TAG_AGENTS: ReadonlyArray<readonly [string, AgentId]> = AGENT_IDS.map(
+  (id) => [AGENT_TAGS[id], id] as const,
+);
+
+export const DELEGATE_TARGETS: readonly DelegateTarget[] = AGENT_REGISTRY.filter(
+  (entry): entry is Extract<AgentEntry, { delegatable: true }> => entry.delegatable,
+).map((entry) => entry.id);
+
+/** 위임 대상과 담당 영역 안내. 예: "merry(웨딩), kanu(일정·인맥), …" */
+export const DELEGATE_TARGET_SUMMARY: string = AGENT_REGISTRY.filter(
+  (entry): entry is Extract<AgentEntry, { delegatable: true }> => entry.delegatable,
+)
+  .map((entry) => `${entry.id}(${entry.role})`)
+  .join(", ");
 
 export function isDelegateTarget(value: unknown): value is DelegateTarget {
   return (
@@ -95,6 +109,15 @@ export const ROOM_DEFAULT_AGENT: Record<RoomId, AgentId> = {
   general: "mandu",
   dev: "dev",
 };
+
+/** 메시지 앞 태그로 응답할 에이전트를 정한다. 태그가 없으면 방의 기본 에이전트가 답한다. */
+export function resolveAgentForMessage(message: string, room: RoomId): AgentId {
+  const text = message.trimStart();
+  for (const [tag, agent] of TAG_AGENTS) {
+    if (text.startsWith(tag)) return agent;
+  }
+  return ROOM_DEFAULT_AGENT[room];
+}
 
 export function isRoomId(value: unknown): value is RoomId {
   return typeof value === "string" && (ROOMS as readonly string[]).includes(value);
