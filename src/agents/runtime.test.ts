@@ -68,7 +68,7 @@ describe("위임받은 에이전트의 vault 읽기", () => {
     const { sub } = await delegateToDubu([]);
     expect(sub.tools.map((tool) => tool.name)).toEqual(["list_obsidian", "read_obsidian"]);
     expect(sub.maxRounds).toBe(2);
-    expect(sub.system).toContain("02_Pets, 00_Profile 폴더만 읽을 수 있다");
+    expect(sub.system).toContain("02_Pets, 00_Profile 폴더만 읽을 수 있고");
   });
 
   it("자기 폴더와 00_Profile은 읽고, 다른 폴더는 거절한다", async () => {

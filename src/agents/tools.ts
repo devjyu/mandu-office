@@ -14,6 +14,8 @@ import { VAULT_TOOLS } from "@/lib/vault-tool";
 import { VAULT_READ_TOOLS, buildScopedVaultReadTools } from "@/lib/vault-read-tool";
 import type { VaultFolder } from "@/lib/vault";
 import type { WebSearchParams } from "@/lib/web-search";
+import { PEOPLE_READ_TOOLS, PEOPLE_WRITE_TOOLS } from "@/lib/people-tool";
+import { WORKOUT_READ_TOOLS, WORKOUT_WRITE_TOOLS } from "@/lib/workout-tool";
 
 /**
  * 전문 에이전트(위임 대상)가 읽을 수 있는 vault 폴더. 만두에게 위임받을 때와 직접 불릴 때 모두 같다.
@@ -30,8 +32,17 @@ export const AGENT_VAULT_FOLDERS: Record<DelegateTarget, readonly VaultFolder[]>
 };
 
 /** 위임받은 에이전트의 도구. 자기 폴더 읽기(list_obsidian, read_obsidian)만 있다. */
+/** 전문 에이전트가 따로 갖는 DB 도구. 조회(read)는 위임받을 때도, 쓰기(write)는 직접 불릴 때만 쓴다. */
+const AGENT_DATA_TOOLS: Partial<Record<DelegateTarget, { read: ToolDef[]; write: ToolDef[] }>> = {
+  kanu: { read: PEOPLE_READ_TOOLS, write: PEOPLE_WRITE_TOOLS },
+  uyu: { read: WORKOUT_READ_TOOLS, write: WORKOUT_WRITE_TOOLS },
+};
+
 export function subAgentToolsFor(agent: DelegateTarget): ToolDef[] {
-  return buildScopedVaultReadTools(AGENT_VAULT_FOLDERS[agent]);
+  return [
+    ...buildScopedVaultReadTools(AGENT_VAULT_FOLDERS[agent]),
+    ...(AGENT_DATA_TOOLS[agent]?.read ?? []),
+  ];
 }
 
 const MAX_MEMORY_CATEGORY_LENGTH = 50;
@@ -233,7 +244,21 @@ export function toolsFor(agent: AgentId): ToolDef[] {
     ...WEB_SEARCH_TOOLS,
   ];
   if (agent === "dev") return [...DEV_TOOLS, ...shared];
-  if (agent === "mandu") return [...DELEGATION_TOOLS, ...shared];
+  if (agent === "mandu") {
+    // 만두는 위임받은 에이전트 대신 저장·기록을 맡으므로 인맥·운동 도구를 모두 갖는다.
+    return [
+      ...DELEGATION_TOOLS,
+      ...shared,
+      ...PEOPLE_READ_TOOLS,
+      ...PEOPLE_WRITE_TOOLS,
+      ...WORKOUT_READ_TOOLS,
+      ...WORKOUT_WRITE_TOOLS,
+    ];
+  }
+  if (isDelegateTarget(agent)) {
+    const data = AGENT_DATA_TOOLS[agent];
+    return data ? [...shared, ...data.read, ...data.write] : shared;
+  }
   return shared;
 }
 

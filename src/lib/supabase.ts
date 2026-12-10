@@ -86,7 +86,7 @@ function config() {
   return { cleanBaseUrl, key };
 }
 
-interface RequestInitLike {
+export interface RequestInitLike {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   query?: string;
   body?: unknown;
@@ -94,8 +94,8 @@ interface RequestInitLike {
 }
 
 /** Supabase REST(PostgREST) 호출. 서버에서만 사용한다(service role 키). */
-async function supabaseRequest(
-  table: "messages" | "memories" | "tasks" | "llm_usage",
+export async function supabaseRequest(
+  table: "messages" | "memories" | "tasks" | "llm_usage" | "people" | "workout_logs",
   init: RequestInitLike = {},
 ): Promise<Response> {
   const { cleanBaseUrl, key } = config();
