@@ -1,12 +1,35 @@
 import type { ToolDef } from "@/lib/llm";
-import { DELEGATE_TARGETS, DELEGATE_TARGET_SUMMARY, type AgentId } from "@/lib/chat";
+import {
+  DELEGATE_TARGETS,
+  DELEGATE_TARGET_SUMMARY,
+  type AgentId,
+  type DelegateTarget,
+} from "@/lib/chat";
 import { MAX_BRIEF_LENGTH, MAX_DELEGATIONS_PER_REQUEST } from "@/lib/delegation";
 import { addMemory, addTask, parseNewTask, TASK_CATEGORIES } from "@/lib/supabase";
 import { MEMORY_MANAGE_TOOLS } from "@/lib/memory-tool";
 import { TASK_QUERY_TOOLS } from "@/lib/task-tool";
 import { VAULT_TOOLS } from "@/lib/vault-tool";
-import { VAULT_READ_TOOLS } from "@/lib/vault-read-tool";
+import { VAULT_READ_TOOLS, buildScopedVaultReadTools } from "@/lib/vault-read-tool";
+import type { VaultFolder } from "@/lib/vault";
 import type { WebSearchParams } from "@/lib/web-search";
+
+/**
+ * 위임받은 에이전트가 읽을 수 있는 vault 폴더. 모두 00_Profile(사용자 기본 정보)을 함께 읽는다.
+ * 새 위임 대상을 registry에 추가하면 여기서 타입 오류가 나므로 폴더를 정해 준다.
+ */
+export const SUBAGENT_VAULT_FOLDERS: Record<DelegateTarget, readonly VaultFolder[]> = {
+  merry: ["01_Wedding", "00_Profile"],
+  kanu: ["08_People", "06_Schedule", "00_Profile"],
+  dubu: ["02_Pets", "00_Profile"],
+  hodu: ["03_Finance", "00_Profile"],
+  uyu: ["04_Fitness", "00_Profile"],
+};
+
+/** 위임받은 에이전트의 도구. 자기 폴더 읽기(list_obsidian, read_obsidian)만 있다. */
+export function subAgentToolsFor(agent: DelegateTarget): ToolDef[] {
+  return buildScopedVaultReadTools(SUBAGENT_VAULT_FOLDERS[agent]);
+}
 
 const MAX_MEMORY_CATEGORY_LENGTH = 50;
 const MAX_MEMORY_CONTENT_LENGTH = 2_000;
@@ -93,7 +116,7 @@ const WEB_SEARCH_TOOLS: ToolDef[] = [
 const DELEGATION_TOOLS: ToolDef[] = [
   {
     name: "ask_agent",
-    description: `전문 에이전트에게 분석·조사 업무를 맡기고 결과 보고서를 받는다. 대상: ${DELEGATE_TARGET_SUMMARY}. 받는 에이전트는 도구가 없고 이 대화를 볼 수 없으며 brief만 본다. 한 요청에서 최대 ${MAX_DELEGATIONS_PER_REQUEST}건까지 가능하고, 같은 단계에서 여러 건을 동시에 호출할 수 있다.`,
+    description: `전문 에이전트에게 분석·조사 업무를 맡기고 결과 보고서를 받는다. 대상: ${DELEGATE_TARGET_SUMMARY}. 받는 에이전트는 자기 vault 폴더를 읽는 것 말고는 도구가 없고, 이 대화를 볼 수 없으며 brief만 본다. 한 요청에서 최대 ${MAX_DELEGATIONS_PER_REQUEST}건까지 가능하고, 같은 단계에서 여러 건을 동시에 호출할 수 있다.`,
     parameters: {
       type: "object",
       properties: {
@@ -190,7 +213,7 @@ const DEV_TOOLS: ToolDef[] = [
  * save_to_obsidian, list_obsidian, read_obsidian, web_search는 모든 에이전트가,
  * GitHub 도구는 데브만, 위임 도구(ask_agent)는 만두만 사용한다.
  * 픽시(디자인 전담)는 GitHub 도구 없이 공용 도구만 사용한다. 코드 PR은 데브가 올린다.
- * 위임받은 하위 에이전트는 이 함수를 거치지 않고 도구 없이 실행된다(runSubAgent).
+ * 위임받은 하위 에이전트는 이 함수 대신 subAgentToolsFor(자기 폴더 읽기만)를 쓴다.
  */
 export function toolsFor(agent: AgentId): ToolDef[] {
   const shared = [

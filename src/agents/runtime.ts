@@ -31,10 +31,20 @@ import { runMemoryTool } from "@/lib/memory-tool";
 import { webSearch } from "@/lib/web-search";
 import { MAX_TOOL_ROUNDS } from "./common";
 import { buildSubAgentPrompt, buildSystemPrompt } from "./prompt";
-import { createTask, parseWebSearchInput, saveMemory, toolsFor } from "./tools";
+import {
+  SUBAGENT_VAULT_FOLDERS,
+  createTask,
+  parseWebSearchInput,
+  saveMemory,
+  subAgentToolsFor,
+  toolsFor,
+} from "./tools";
+import type { VaultFolder } from "@/lib/vault";
 
 /** 하위 에이전트가 timeoutMs를 넘겨도 어댑터가 스스로 끝낼 수 있도록 두는 유예 시간 */
 const SUBAGENT_GRACE_MS = 3_000;
+/** 하위 에이전트의 도구 단계 수. 목록 조회 → 읽기 두 번이면 충분하고, 그다음은 답변만 한다. */
+const SUBAGENT_TOOL_ROUNDS = 2;
 /** 마무리 호출이 실패했을 때 하위 답변 한 건당 사용자에게 보여 주는 최대 길이 */
 const PARTIAL_REPLY_LENGTH = 1_500;
 
@@ -55,6 +65,8 @@ interface ToolEnv {
   /** 위임 컨텍스트. 위임할 수 없는 에이전트(만두 외 모두, 하위 에이전트 포함)는 null이다. */
   delegation: DelegationContext | null;
   memories: MemoryRow[];
+  /** vault 읽기 범위. 없으면 전체 폴더를 읽을 수 있다(직접 응답하는 에이전트). */
+  vaultFolders?: readonly VaultFolder[];
 }
 
 /** 공용 기억 조회. 실패해도 채팅은 계속되도록 빈 배열을 돌려준다. */
@@ -70,7 +82,7 @@ export async function loadMemories(): Promise<MemoryRow[]> {
 
 /**
  * 위임받은 하위 에이전트를 실행한다.
- * - 도구가 없고(tools: []), 도구 실행 요청이 와도 빈 허용 집합이 모두 거절한다.
+ * - 도구는 자기 vault 폴더 읽기(list_obsidian, read_obsidian)뿐이다. 그 밖의 도구 요청은 허용 집합이 거절한다.
  * - 대화 전체 대신 만두가 요약한 brief 한 건만 받는다.
  * - timeoutMs 안에 끝내도록 어댑터 deadline과 Promise.race로 이중으로 제한한다.
  */
@@ -80,12 +92,14 @@ async function runSubAgent(
   memories: MemoryRow[],
   timeoutMs: number,
 ): Promise<string> {
+  const tools = subAgentToolsFor(agent);
   const env: ToolEnv = {
     prUrls: [],
-    allowedTools: new Set<string>(),
+    allowedTools: new Set(tools.map((tool) => tool.name)),
     agent,
     delegation: null,
     memories,
+    vaultFolders: SUBAGENT_VAULT_FOLDERS[agent],
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,9 +115,8 @@ async function runSubAgent(
       runAgentLoop(agent, {
         system: buildSubAgentPrompt(agent, memories),
         history: [{ role: "user", content: brief }],
-        tools: [],
-        // 0이면 도구 없이 최종 답변 한 번만 받는다.
-        maxRounds: 0,
+        tools,
+        maxRounds: SUBAGENT_TOOL_ROUNDS,
         executeTool: (call) => runTool(call, env),
         deadline: Date.now() + timeoutMs,
       }),
@@ -218,7 +231,7 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
         break;
       case "list_obsidian":
       case "read_obsidian":
-        content = await runVaultReadTool(call.name, input);
+        content = await runVaultReadTool(call.name, input, env.vaultFolders);
         break;
       case "web_search":
         content = await webSearch(parseWebSearchInput(input));
