@@ -5,6 +5,7 @@ import {
   formatTextAttachment,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
+  tokenCount,
   userAttachments,
   type AgentRunParams,
   type LlmMessage,
@@ -42,6 +43,7 @@ interface OpenAIResponse {
       tool_calls?: OpenAIToolCall[];
     };
   }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
 
 /**
@@ -123,6 +125,7 @@ export async function runOpenAI({
   maxRounds,
   executeTool,
   deadline,
+  onUsage,
 }: AgentRunParams): Promise<string> {
   const messages = toOpenAIMessages(system, history);
   const openaiTools = tools.map((tool) => ({
@@ -150,6 +153,14 @@ export async function runOpenAI({
       },
       deadline,
     );
+
+    onUsage?.({
+      provider: "openai",
+      model,
+      inputTokens: tokenCount(data.usage?.prompt_tokens),
+      // completion_tokens에 추론 토큰이 포함된다.
+      outputTokens: tokenCount(data.usage?.completion_tokens),
+    });
 
     const choice = data.choices?.[0];
     if (!choice) throw new Error("OpenAI 응답에 choices가 없습니다.");

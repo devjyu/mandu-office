@@ -1,7 +1,8 @@
+import { after } from "next/server";
 import { isAuthenticated } from "@/lib/auth";
 import { LlmApiError, type LlmMessage } from "@/lib/llm";
 import { resolveChatAttachments, type AttachmentMeta } from "@/lib/chat-attachments";
-import { insertMessage } from "@/lib/supabase";
+import { insertLlmUsage, insertMessage, type LlmUsageRow } from "@/lib/supabase";
 import {
   DEFAULT_ROOM,
   isRoomId,
@@ -13,7 +14,7 @@ import {
 } from "@/lib/chat";
 import { collectTraces, createDelegationContext } from "@/lib/delegation";
 import { loadUserContext } from "@/agents/context";
-import { buildPartialReply, runAgent } from "@/agents/runtime";
+import { buildPartialReply, runAgent, type UsageSink } from "@/agents/runtime";
 
 export const maxDuration = 300;
 
@@ -90,6 +91,31 @@ async function saveExchange(
   }
 }
 
+/**
+ * 이 요청의 모델 호출 사용량을 모았다가, 응답을 보낸 뒤(after) llm_usage에 한 번에 저장한다.
+ * after는 오류로 끝난 요청에서도 실행되므로 실패한 호출의 사용량도 남는다.
+ */
+function recordUsageAfterResponse(room: RoomId): UsageSink {
+  const rows: LlmUsageRow[] = [];
+  after(async () => {
+    try {
+      await insertLlmUsage(rows);
+    } catch (error) {
+      console.error("[api/chat] 사용량 저장 실패", error);
+    }
+  });
+  return (agent, usage) => {
+    rows.push({
+      agent,
+      provider: usage.provider,
+      model: usage.model,
+      input_tokens: usage.inputTokens,
+      output_tokens: usage.outputTokens,
+      room,
+    });
+  };
+}
+
 export async function POST(request: Request) {
   if (!(await isAuthenticated())) {
     return Response.json({ error: "인증이 필요합니다." }, { status: 401 });
@@ -136,10 +162,11 @@ export async function POST(request: Request) {
   const prUrls: string[] = [];
   // 요청 단위 위임 상태. 만두와 하위 에이전트가 deadline을 공유한다.
   const delegation = createDelegationContext();
+  const onUsage = recordUsageAfterResponse(room);
 
   try {
     const context = await loadUserContext();
-    let reply = await runAgent(history, agent, context, prUrls, delegation);
+    let reply = await runAgent(history, agent, context, prUrls, delegation, onUsage);
     const missing = prUrls.filter((url) => !reply.includes(url));
     if (missing.length > 0) reply += `\n\nPR: ${missing.join("\n")}`;
     const delegations = collectTraces(delegation);

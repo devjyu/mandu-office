@@ -3,6 +3,7 @@ import {
   LlmApiError,
   runAgentLoop,
   type LlmMessage,
+  type LlmUsage,
   type ToolCall,
   type ToolOutput,
 } from "@/lib/llm";
@@ -57,6 +58,9 @@ class SubAgentTimeoutError extends Error {
   }
 }
 
+/** 모델 호출마다 사용량을 받는 콜백. 위임받은 에이전트의 호출도 자기 agent id로 들어온다. */
+export type UsageSink = (agent: AgentId, usage: LlmUsage) => void;
+
 /** 도구 실행에 필요한 요청 단위 환경 */
 interface ToolEnv {
   prUrls: string[];
@@ -69,6 +73,8 @@ interface ToolEnv {
   context: UserContext;
   /** vault 읽기 범위. 없으면 전체 폴더를 읽을 수 있다(만두·데브·픽시). */
   vaultFolders?: readonly VaultFolder[];
+  /** 토큰 사용량 기록. 하위 에이전트에도 그대로 넘긴다. */
+  onUsage?: UsageSink;
 }
 
 /**
@@ -82,6 +88,7 @@ async function runSubAgent(
   brief: string,
   context: UserContext,
   timeoutMs: number,
+  onUsage?: UsageSink,
 ): Promise<string> {
   const tools = subAgentToolsFor(agent);
   const env: ToolEnv = {
@@ -91,6 +98,7 @@ async function runSubAgent(
     delegation: null,
     context,
     vaultFolders: AGENT_VAULT_FOLDERS[agent],
+    onUsage,
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -110,6 +118,7 @@ async function runSubAgent(
         maxRounds: SUBAGENT_TOOL_ROUNDS,
         executeTool: (call) => runTool(call, env),
         deadline: Date.now() + timeoutMs,
+        onUsage: (usage) => onUsage?.(agent, usage),
       }),
       timeout,
     ]);
@@ -126,6 +135,7 @@ async function delegate(
   input: Record<string, unknown>,
   ctx: DelegationContext,
   context: UserContext,
+  onUsage?: UsageSink,
 ): Promise<string> {
   const parsed = parseAskAgentInput(input);
   if (!parsed.ok) throw new Error(parsed.error);
@@ -145,7 +155,7 @@ async function delegate(
 
   let reply: string;
   try {
-    reply = (await runSubAgent(agent, brief, context, reserved.timeoutMs)).trim();
+    reply = (await runSubAgent(agent, brief, context, reserved.timeoutMs, onUsage)).trim();
   } catch (error) {
     console.error(`[api/chat] 위임 실패 (${agent})`, error);
     // 어댑터가 먼저 시간 초과로 끝난 경우도 timeout으로 본다.
@@ -231,7 +241,7 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
         if (!env.delegation) {
           throw new Error("이 에이전트는 다른 에이전트에게 위임할 수 없습니다.");
         }
-        content = await delegate(input, env.delegation, env.context);
+        content = await delegate(input, env.delegation, env.context, env.onUsage);
         break;
       default:
         throw new Error(`알 수 없는 도구입니다: ${call.name}`);
@@ -252,6 +262,7 @@ export async function runAgent(
   context: UserContext,
   prUrls: string[],
   delegation: DelegationContext,
+  onUsage?: UsageSink,
 ): Promise<string> {
   const tools = toolsFor(agent);
   const env: ToolEnv = {
@@ -263,6 +274,7 @@ export async function runAgent(
     context,
     // 전문 에이전트는 직접 불려도 자기 폴더만 읽는다.
     vaultFolders: isDelegateTarget(agent) ? AGENT_VAULT_FOLDERS[agent] : undefined,
+    onUsage,
   };
 
   // 에이전트별로 지정된 provider(Claude / OpenAI / Gemini)가 도구 호출 루프를 돌린다.
@@ -274,6 +286,7 @@ export async function runAgent(
     maxRounds: MAX_TOOL_ROUNDS,
     executeTool: (call) => runTool(call, env),
     deadline: delegation.deadline,
+    onUsage: (usage) => onUsage?.(agent, usage),
   });
 }
 

@@ -5,6 +5,7 @@ import {
   formatTextAttachment,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
+  tokenCount,
   userAttachments,
   type AgentRunParams,
   type LlmMessage,
@@ -45,6 +46,11 @@ interface GeminiResponse {
     finishReason?: string;
   }>;
   promptFeedback?: { blockReason?: string };
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
+  };
 }
 
 async function callGemini(
@@ -99,6 +105,7 @@ export async function runGemini({
   maxRounds,
   executeTool,
   deadline,
+  onUsage,
 }: AgentRunParams): Promise<string> {
   const contents = toGeminiContents(history);
   const functionDeclarations = tools.map(({ name, description, parameters }) => ({
@@ -125,6 +132,17 @@ export async function runGemini({
       },
       deadline,
     );
+
+    onUsage?.({
+      provider: "gemini",
+      model,
+      inputTokens: tokenCount(data.usageMetadata?.promptTokenCount),
+      // 생각(thinking) 토큰도 출력 요금으로 청구된다.
+      outputTokens: tokenCount(
+        data.usageMetadata?.candidatesTokenCount,
+        data.usageMetadata?.thoughtsTokenCount,
+      ),
+    });
 
     const candidate = data.candidates?.[0];
     if (!candidate) {

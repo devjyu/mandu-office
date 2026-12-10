@@ -6,6 +6,7 @@ import {
   LlmApiError,
   REFUSED_MESSAGE,
   TRUNCATED_NOTICE,
+  tokenCount,
   userAttachments,
   type AgentRunParams,
   type LlmMessage,
@@ -84,6 +85,7 @@ export async function runClaude({
   maxRounds,
   executeTool,
   deadline,
+  onUsage,
 }: AgentRunParams): Promise<string> {
   const client = new Anthropic();
   const runStartedAt = Date.now();
@@ -151,6 +153,17 @@ export async function runClaude({
       }
       throw error;
     }
+
+    onUsage?.({
+      provider: "claude",
+      model,
+      inputTokens: tokenCount(
+        response.usage?.input_tokens,
+        response.usage?.cache_creation_input_tokens,
+        response.usage?.cache_read_input_tokens,
+      ),
+      outputTokens: tokenCount(response.usage?.output_tokens),
+    });
 
     const text = response.content
       .filter((block): block is Anthropic.TextBlock => block.type === "text")
