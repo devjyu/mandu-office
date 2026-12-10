@@ -6,7 +6,6 @@ import {
   type ToolCall,
   type ToolOutput,
 } from "@/lib/llm";
-import { getMemories, type MemoryRow } from "@/lib/supabase";
 import {
   AGENT_NAMES,
   type AgentId,
@@ -30,6 +29,7 @@ import { runTaskQueryTool } from "@/lib/task-tool";
 import { runMemoryTool } from "@/lib/memory-tool";
 import { webSearch } from "@/lib/web-search";
 import { MAX_TOOL_ROUNDS } from "./common";
+import type { UserContext } from "./context";
 import { buildSubAgentPrompt, buildSystemPrompt } from "./prompt";
 import {
   SUBAGENT_VAULT_FOLDERS,
@@ -64,20 +64,10 @@ interface ToolEnv {
   agent: AgentId;
   /** 위임 컨텍스트. 위임할 수 없는 에이전트(만두 외 모두, 하위 에이전트 포함)는 null이다. */
   delegation: DelegationContext | null;
-  memories: MemoryRow[];
+  /** 프롬프트에 싣는 사용자 맥락(핵심 프로필, 최근 공용 기억) */
+  context: UserContext;
   /** vault 읽기 범위. 없으면 전체 폴더를 읽을 수 있다(직접 응답하는 에이전트). */
   vaultFolders?: readonly VaultFolder[];
-}
-
-/** 공용 기억 조회. 실패해도 채팅은 계속되도록 빈 배열을 돌려준다. */
-export async function loadMemories(): Promise<MemoryRow[]> {
-  try {
-    const memories = await getMemories();
-    return Array.isArray(memories) ? memories : [];
-  } catch (error) {
-    console.error("[api/chat] 공용 기억 조회 실패", error);
-    return [];
-  }
 }
 
 /**
@@ -89,7 +79,7 @@ export async function loadMemories(): Promise<MemoryRow[]> {
 async function runSubAgent(
   agent: DelegateTarget,
   brief: string,
-  memories: MemoryRow[],
+  context: UserContext,
   timeoutMs: number,
 ): Promise<string> {
   const tools = subAgentToolsFor(agent);
@@ -98,7 +88,7 @@ async function runSubAgent(
     allowedTools: new Set(tools.map((tool) => tool.name)),
     agent,
     delegation: null,
-    memories,
+    context,
     vaultFolders: SUBAGENT_VAULT_FOLDERS[agent],
   };
 
@@ -113,7 +103,7 @@ async function runSubAgent(
   try {
     return await Promise.race([
       runAgentLoop(agent, {
-        system: buildSubAgentPrompt(agent, memories),
+        system: buildSubAgentPrompt(agent, context),
         history: [{ role: "user", content: brief }],
         tools,
         maxRounds: SUBAGENT_TOOL_ROUNDS,
@@ -134,7 +124,7 @@ async function runSubAgent(
 async function delegate(
   input: Record<string, unknown>,
   ctx: DelegationContext,
-  memories: MemoryRow[],
+  context: UserContext,
 ): Promise<string> {
   const parsed = parseAskAgentInput(input);
   if (!parsed.ok) throw new Error(parsed.error);
@@ -154,7 +144,7 @@ async function delegate(
 
   let reply: string;
   try {
-    reply = (await runSubAgent(agent, brief, memories, reserved.timeoutMs)).trim();
+    reply = (await runSubAgent(agent, brief, context, reserved.timeoutMs)).trim();
   } catch (error) {
     console.error(`[api/chat] 위임 실패 (${agent})`, error);
     // 어댑터가 먼저 시간 초과로 끝난 경우도 timeout으로 본다.
@@ -240,7 +230,7 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
         if (!env.delegation) {
           throw new Error("이 에이전트는 다른 에이전트에게 위임할 수 없습니다.");
         }
-        content = await delegate(input, env.delegation, env.memories);
+        content = await delegate(input, env.delegation, env.context);
         break;
       default:
         throw new Error(`알 수 없는 도구입니다: ${call.name}`);
@@ -258,7 +248,7 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
 export async function runAgent(
   history: LlmMessage[],
   agent: AgentId,
-  memories: MemoryRow[],
+  context: UserContext,
   prUrls: string[],
   delegation: DelegationContext,
 ): Promise<string> {
@@ -269,13 +259,13 @@ export async function runAgent(
     agent,
     // 위임은 만두만 할 수 있다.
     delegation: agent === "mandu" ? delegation : null,
-    memories,
+    context,
   };
 
   // 에이전트별로 지정된 provider(Claude / OpenAI / Gemini)가 도구 호출 루프를 돌린다.
   // 만두와 하위 에이전트가 같은 deadline(요청 전체 240초)을 나눠 쓴다.
   return runAgentLoop(agent, {
-    system: buildSystemPrompt(agent, memories),
+    system: buildSystemPrompt(agent, context),
     history,
     tools,
     maxRounds: MAX_TOOL_ROUNDS,

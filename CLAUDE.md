@@ -13,7 +13,8 @@
 | --- | --- |
 | `src/app/api/chat/route.ts` | 채팅 API: 요청 검증, 첨부, 대화 저장. 실행은 `src/agents/runtime.ts`에 맡긴다 |
 | `src/agents/<id>.ts` | 에이전트별 페르소나 프롬프트 |
-| `src/agents/prompt.ts` | 프롬프트 조립(페르소나 + 도구 안내 + 공용 기억), `SYSTEM_PROMPTS` |
+| `src/agents/prompt.ts` | 프롬프트 조립(페르소나 + 도구 안내 + 프로필 + 최근 기억), `SYSTEM_PROMPTS` |
+| `src/agents/context.ts` | 프롬프트에 싣는 사용자 맥락: vault `00_Profile/나.md`(2,500자, 10분 캐시)와 최근 공용 기억(1,500자) |
 | `src/agents/tools.ts` | 도구 정의와 에이전트별 도구 권한(`toolsFor`) |
 | `src/agents/runtime.ts` | 도구 실행(`runTool`), 만두의 위임(`ask_agent`), `runAgent` |
 | `src/app/api/{auth,messages,tasks}/route.ts` | 잠금, 대화 기록, 할 일 보드 API |

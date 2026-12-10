@@ -12,7 +12,8 @@ import {
   type RoomId,
 } from "@/lib/chat";
 import { collectTraces, createDelegationContext } from "@/lib/delegation";
-import { buildPartialReply, loadMemories, runAgent } from "@/agents/runtime";
+import { loadUserContext } from "@/agents/context";
+import { buildPartialReply, runAgent } from "@/agents/runtime";
 
 export const maxDuration = 300;
 
@@ -137,8 +138,8 @@ export async function POST(request: Request) {
   const delegation = createDelegationContext();
 
   try {
-    const memories = await loadMemories();
-    let reply = await runAgent(history, agent, memories, prUrls, delegation);
+    const context = await loadUserContext();
+    let reply = await runAgent(history, agent, context, prUrls, delegation);
     const missing = prUrls.filter((url) => !reply.includes(url));
     if (missing.length > 0) reply += `\n\nPR: ${missing.join("\n")}`;
     const delegations = collectTraces(delegation);

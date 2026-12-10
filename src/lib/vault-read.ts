@@ -120,6 +120,12 @@ async function fetchVaultText(path: string, branch: string): Promise<string | nu
   return null;
 }
 
+/** 문서 본문 전체를 그대로 돌려준다(머리말·길이 제한 없음). 없으면 null. 서버 내부용. */
+export async function readVaultText(rawPath: string): Promise<string | null> {
+  const path = normalizeReadPath(rawPath);
+  return fetchVaultText(path, vaultConfig().branch);
+}
+
 /** 문서를 읽어 돌려준다. 길면 MAX_READ_CHARS씩 끊어 주고, offset으로 이어 읽게 한다. */
 export async function readVaultFile(rawPath: unknown, offset = 0): Promise<string> {
   const path = normalizeReadPath(rawPath);
