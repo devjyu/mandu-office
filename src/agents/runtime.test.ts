@@ -45,7 +45,7 @@ async function delegateToDubu(
   await runAgent(
     [{ role: "user", content: "강아지 체중 알려 줘" }],
     "mandu",
-    [],
+    { profile: null, memories: [] },
     [],
     createDelegationContext(),
   );
@@ -116,7 +116,7 @@ describe("직접 응답하는 에이전트", () => {
       ];
       return "답변";
     });
-    await runAgent([{ role: "user", content: "#두부 재무 봐 줘" }], "dubu", [], [], createDelegationContext());
+    await runAgent([{ role: "user", content: "#두부 재무 봐 줘" }], "dubu", { profile: null, memories: [] }, [], createDelegationContext());
     expect(outputs[0]).toEqual({ content: "노트 본문" });
   });
 });

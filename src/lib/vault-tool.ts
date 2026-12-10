@@ -112,7 +112,7 @@ export const VAULT_TOOLS: ToolDef[] = [
 export function buildVaultGuide(): string {
   return `[장기 지식 저장소 - 옵시디언]
 저장 도구는 두 가지이며 용도가 다르다.
-- save_memory: 짧은 핵심 사실·선호·결정(한두 문장)을 공용 기억 DB에 저장한다. 저장된 기억은 모든 에이전트의 프롬프트에 매번 실린다.
+- save_memory: 짧은 핵심 사실·선호·결정(한두 문장)을 공용 기억 DB에 저장한다. 최근 기억이 모든 에이전트의 프롬프트에 매번 실린다.
 - save_to_obsidian: 길이가 있는 리서치, 공부 정리, 가이드, 체크리스트처럼 나중에 찾아 읽을 문서를 옵시디언 vault(마크다운)에 저장한다. 프롬프트에는 실리지 않는다.
 
 저장 규칙:
