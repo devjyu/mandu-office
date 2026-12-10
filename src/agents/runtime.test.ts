@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentRunParams, ToolOutput } from "@/lib/llm";
+import { createDelegationContext } from "@/lib/delegation";
+
+const mocks = vi.hoisted(() => ({
+  runAgentLoop: vi.fn(),
+  listVaultFiles: vi.fn(),
+  readVaultFile: vi.fn(),
+}));
+
+vi.mock("@/lib/llm", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/llm")>()),
+  runAgentLoop: mocks.runAgentLoop,
+}));
+vi.mock("@/lib/vault-read", () => ({
+  listVaultFiles: mocks.listVaultFiles,
+  readVaultFile: mocks.readVaultFile,
+}));
+
+const { runAgent } = await import("./runtime");
+
+/** 만두가 두부에게 위임하고, 두부가 받은 도구로 아래 calls를 실행한 결과를 모은다. */
+async function delegateToDubu(
+  calls: Array<{ name: string; input: Record<string, unknown> }>,
+): Promise<{ sub: AgentRunParams; outputs: ToolOutput[] }> {
+  const outputs: ToolOutput[] = [];
+  let sub: AgentRunParams | undefined;
+
+  mocks.runAgentLoop.mockImplementation(async (agent: string, params: AgentRunParams) => {
+    if (agent === "mandu") {
+      const result = await params.executeTool({
+        id: "1",
+        name: "ask_agent",
+        input: { agent: "dubu", brief: "강아지들 체중 정리해 줘" },
+      });
+      return `만두 종합: ${result.content}`;
+    }
+    sub = params;
+    for (const [index, call] of calls.entries()) {
+      outputs.push(await params.executeTool({ id: String(index), ...call }));
+    }
+    return "두부 보고서";
+  });
+
+  await runAgent(
+    [{ role: "user", content: "강아지 체중 알려 줘" }],
+    "mandu",
+    [],
+    [],
+    createDelegationContext(),
+  );
+  return { sub: sub!, outputs };
+}
+
+beforeEach(() => {
+  mocks.listVaultFiles.mockResolvedValue("[목록]");
+  mocks.readVaultFile.mockResolvedValue("노트 본문");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+});
+
+describe("위임받은 에이전트의 vault 읽기", () => {
+  it("자기 폴더 읽기 도구만 받고, 프롬프트에 읽을 수 있는 폴더가 적힌다", async () => {
+    const { sub } = await delegateToDubu([]);
+    expect(sub.tools.map((tool) => tool.name)).toEqual(["list_obsidian", "read_obsidian"]);
+    expect(sub.maxRounds).toBe(2);
+    expect(sub.system).toContain("02_Pets, 00_Profile 폴더만 읽을 수 있다");
+  });
+
+  it("자기 폴더와 00_Profile은 읽고, 다른 폴더는 거절한다", async () => {
+    const { outputs } = await delegateToDubu([
+      { name: "read_obsidian", input: { path: "02_Pets/반려견 가족 프로필.md" } },
+      { name: "read_obsidian", input: { path: "/00_Profile/나.md" } },
+      { name: "read_obsidian", input: { path: "03_Finance/재무 개요.md" } },
+    ]);
+    expect(outputs[0]).toEqual({ content: "노트 본문" });
+    expect(outputs[1]).toEqual({ content: "노트 본문" });
+    expect(outputs[2]).toMatchObject({ isError: true });
+    expect(outputs[2].content).toContain("02_Pets, 00_Profile 폴더 아래 문서만");
+    expect(mocks.readVaultFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("목록 조회는 폴더를 생략하면 자기 폴더 전체, 다른 폴더를 지정하면 거절한다", async () => {
+    const { outputs } = await delegateToDubu([
+      { name: "list_obsidian", input: {} },
+      { name: "list_obsidian", input: { folder: "01_Wedding" } },
+    ]);
+    expect(mocks.listVaultFiles).toHaveBeenCalledTimes(1);
+    expect(mocks.listVaultFiles).toHaveBeenCalledWith(["02_Pets", "00_Profile"], undefined);
+    expect(outputs[1]).toMatchObject({ isError: true });
+  });
+
+  it("읽기 외 도구는 거절한다", async () => {
+    const { outputs } = await delegateToDubu([
+      { name: "save_to_obsidian", input: { folder: "02_Pets", title: "x", content: "y" } },
+      { name: "ask_agent", input: { agent: "uyu", brief: "x" } },
+    ]);
+    expect(outputs.every((output) => output.isError)).toBe(true);
+  });
+});
+
+describe("직접 응답하는 에이전트", () => {
+  it("vault 전체를 읽을 수 있다", async () => {
+    let outputs: ToolOutput[] = [];
+    mocks.runAgentLoop.mockImplementation(async (_agent: string, params: AgentRunParams) => {
+      outputs = [
+        await params.executeTool({
+          id: "1",
+          name: "read_obsidian",
+          input: { path: "03_Finance/재무 개요.md" },
+        }),
+      ];
+      return "답변";
+    });
+    await runAgent([{ role: "user", content: "#두부 재무 봐 줘" }], "dubu", [], [], createDelegationContext());
+    expect(outputs[0]).toEqual({ content: "노트 본문" });
+  });
+});

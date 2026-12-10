@@ -20,8 +20,14 @@ interface TreeResponse {
   truncated?: boolean;
 }
 
-/** 8개 폴더 아래의 .md 파일 목록. folder로 좁히고 keyword(파일명 일부)로 거를 수 있다. */
-export async function listVaultFiles(folder?: VaultFolder, keyword?: string): Promise<string> {
+/**
+ * vault 폴더 아래의 .md 파일 목록. folder로 좁히고 keyword(파일명 일부)로 거를 수 있다.
+ * folder에 배열을 주면 그 폴더들만 조회한다(위임받은 에이전트의 읽기 범위 제한용).
+ */
+export async function listVaultFiles(
+  folder?: VaultFolder | readonly VaultFolder[],
+  keyword?: string,
+): Promise<string> {
   const { branch } = vaultConfig();
   const needle = keyword?.normalize("NFC").trim().toLowerCase().slice(0, MAX_KEYWORD_CHARS);
 
@@ -38,7 +44,8 @@ export async function listVaultFiles(folder?: VaultFolder, keyword?: string): Pr
     throw error;
   }
 
-  const roots: readonly string[] = folder ? [folder] : VAULT_FOLDERS;
+  const roots: readonly string[] =
+    folder === undefined ? VAULT_FOLDERS : typeof folder === "string" ? [folder] : folder;
   const files = (data.tree ?? [])
     .filter(
       (entry) =>
@@ -50,7 +57,7 @@ export async function listVaultFiles(folder?: VaultFolder, keyword?: string): Pr
     )
     .sort((a, b) => a.path.localeCompare(b.path));
 
-  const scope = `${folder ?? "전체"}${needle ? ` / "${needle}"` : ""}`;
+  const scope = `${folder === undefined ? "전체" : roots.join(", ")}${needle ? ` / "${needle}"` : ""}`;
   if (files.length === 0) return `[${scope}] 조건에 맞는 문서가 없습니다.`;
 
   const shown = files.slice(0, MAX_LIST_ITEMS);
