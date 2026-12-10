@@ -16,6 +16,7 @@ const AGENT_REGISTRY = [
   { id: "dubu", name: "두부", emoji: "🐶", delegatable: true, role: "반려견" },
   { id: "hodu", name: "호두", emoji: "🌰", delegatable: true, role: "재테크" },
   { id: "uyu", name: "우유", emoji: "🥛", delegatable: true, role: "운동·건강" },
+  { id: "tudy", name: "터디", emoji: "📚", delegatable: true, role: "자격증 공부" },
 ] as const;
 
 type AgentEntry = (typeof AGENT_REGISTRY)[number];

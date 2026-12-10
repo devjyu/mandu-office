@@ -46,10 +46,16 @@ const MAP_ORDER = [
 ] as const satisfies readonly AgentId[];
 
 /**
+ * 맵에 캐릭터가 있는 에이전트. 스프라이트(public/office/agents/<id>.png)와 데스크 자리가 있어야 한다.
+ * 여기 없는 에이전트(예: 터디)는 채팅·태그·대시보드 배지에만 나온다.
+ */
+type MapAgentId = (typeof MAP_ORDER)[number];
+
+/**
  * 회의석(MEET_SEATS)과 방석(NAPS)의 슬롯 순서. DESKS의 키 순서와 같다.
  * 에이전트마다 슬롯이 고정이라 회의 인원이 바뀌어도 자리가 바뀌지 않는다.
  */
-const SLOT_ORDER: readonly AgentId[] = [
+const SLOT_ORDER: readonly MapAgentId[] = [
   "mandu",
   "hodu",
   "uyu",
@@ -63,7 +69,7 @@ const SLOT_ORDER: readonly AgentId[] = [
 /* ── 좌표 (배경 이미지 room-bg.png 기준 %). 보정은 ?debug=1 토스트로 한다. ── */
 
 /** 데스크 앉는 자리(의자 정중앙) */
-const DESKS: Record<AgentId, Point> = {
+const DESKS: Record<MapAgentId, Point> = {
   mandu: [15.6, 35.2],
   hodu: [28.0, 35.2],
   uyu: [40.5, 35.2],
@@ -116,7 +122,7 @@ const SPRITE_MIN_PX = 34;
 const BUBBLE_Z_BOOST = 1000;
 
 /** 에이전트별 목걸이 색. 폴백 원과 명찰 칩에 쓴다. */
-const NECKLACE: Record<AgentId, string> = {
+const NECKLACE: Record<MapAgentId, string> = {
   mandu: "#F4A6B8",
   hodu: "#E3B23C",
   uyu: "#7CC4E8",
@@ -189,7 +195,7 @@ const PLACE_TEXT: Record<AgentPlace, string> = {
  * (회의석이 8석이라 현재 8명 전원이 앉을 수 있다.)
  */
 export function getPlace(p?: AgentPresence, agent?: AgentId): AgentPlace {
-  if (p?.inMeeting && (agent === undefined || SLOT_ORDER.includes(agent))) {
+  if (p?.inMeeting && (agent === undefined || (SLOT_ORDER as readonly AgentId[]).includes(agent))) {
     return "meeting";
   }
   if (p && (p.status === "busy" || p.status === "error")) return "desk";
@@ -197,7 +203,7 @@ export function getPlace(p?: AgentPresence, agent?: AgentId): AgentPlace {
 }
 
 /** 장소에 맞는 % 좌표를 돌려준다. 슬롯이 없으면 데스크로 폴백한다. */
-function spotFor(id: AgentId, place: AgentPlace): Point {
+function spotFor(id: MapAgentId, place: AgentPlace): Point {
   const slot = SLOT_ORDER.indexOf(id);
   if (place === "meeting") return MEET_SEATS[slot] ?? DESKS[id];
   if (place === "rest") return NAPS[slot] ?? DESKS[id];
@@ -333,7 +339,7 @@ function NamePlate({
   id,
   status,
 }: {
-  id: AgentId;
+  id: MapAgentId;
   status: AgentStatus;
 }) {
   const border =
@@ -361,7 +367,7 @@ function NamePlate({
 type Facing = "left" | "right";
 
 interface SpriteProps {
-  id: AgentId;
+  id: MapAgentId;
   status: AgentStatus;
   place: AgentPlace;
   x: number;

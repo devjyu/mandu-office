@@ -103,20 +103,47 @@ describe("위임받은 에이전트의 vault 읽기", () => {
   });
 });
 
-describe("직접 응답하는 에이전트", () => {
-  it("vault 전체를 읽을 수 있다", async () => {
+describe("직접 불린 에이전트의 vault 읽기", () => {
+  /** agent를 직접 불러 03_Finance와 02_Pets 노트를 읽게 한 결과 */
+  async function readDirect(agent: "dubu" | "mandu" | "tudy") {
     let outputs: ToolOutput[] = [];
-    mocks.runAgentLoop.mockImplementation(async (_agent: string, params: AgentRunParams) => {
+    let params: AgentRunParams | undefined;
+    mocks.runAgentLoop.mockImplementation(async (_agent: string, p: AgentRunParams) => {
+      params = p;
       outputs = [
-        await params.executeTool({
-          id: "1",
-          name: "read_obsidian",
-          input: { path: "03_Finance/재무 개요.md" },
-        }),
+        await p.executeTool({ id: "1", name: "read_obsidian", input: { path: "03_Finance/재무 개요.md" } }),
+        await p.executeTool({ id: "2", name: "read_obsidian", input: { path: "02_Pets/반려견 가족 프로필.md" } }),
       ];
       return "답변";
     });
-    await runAgent([{ role: "user", content: "#두부 재무 봐 줘" }], "dubu", { profile: null, memories: [] }, [], createDelegationContext());
-    expect(outputs[0]).toEqual({ content: "노트 본문" });
+    await runAgent(
+      [{ role: "user", content: "노트 봐 줘" }],
+      agent,
+      { profile: null, memories: [] },
+      [],
+      createDelegationContext(),
+    );
+    return { outputs, params: params! };
+  }
+
+  it("전문 에이전트는 직접 불려도 자기 폴더만 읽는다", async () => {
+    const { outputs, params } = await readDirect("dubu");
+    expect(outputs[0]).toMatchObject({ isError: true });
+    expect(outputs[1]).toEqual({ content: "노트 본문" });
+    const list = params.tools.find((tool) => tool.name === "list_obsidian");
+    expect(list?.description).toContain("02_Pets, 00_Profile");
+    // 저장 도구 등 공용 도구는 그대로 있다.
+    expect(params.tools.map((tool) => tool.name)).toContain("save_to_obsidian");
+  });
+
+  it("만두는 vault 전체를 읽는다", async () => {
+    const { outputs } = await readDirect("mandu");
+    expect(outputs).toEqual([{ content: "노트 본문" }, { content: "노트 본문" }]);
+  });
+
+  it("터디는 05_Study와 00_Profile만 읽는다", async () => {
+    const { outputs, params } = await readDirect("tudy");
+    expect(outputs.every((output) => output.isError)).toBe(true);
+    expect(params.system).toContain('자격증 합격 코치 "터디"');
   });
 });
