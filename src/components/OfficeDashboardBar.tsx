@@ -23,7 +23,7 @@ export interface OfficeDashboardBarProps {
   className?: string;
 }
 
-/** 배지 표시 순서의 기준. OfficeMap의 MAP_ORDER와 같은 고정 순서다. */
+/** 배지 표시 순서의 기준. OfficeMap의 MAP_ORDER 뒤에 맵 캐릭터가 아직 없는 에이전트(터디)를 붙인다. */
 const MAP_ORDER = [
   "mandu",
   "dev",
@@ -33,6 +33,7 @@ const MAP_ORDER = [
   "dubu",
   "hodu",
   "uyu",
+  "tudy",
 ] as const satisfies readonly AgentId[];
 
 /** 날짜 갱신 주기(ms). 자정을 넘겨도 날짜가 바뀌게 한다. */

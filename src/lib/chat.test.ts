@@ -20,11 +20,11 @@ describe("에이전트 registry", () => {
   });
 
   it("위임 대상은 데브·픽시·만두를 제외한다", () => {
-    expect(DELEGATE_TARGETS).toEqual(["merry", "kanu", "dubu", "hodu", "uyu"]);
+    expect(DELEGATE_TARGETS).toEqual(["merry", "kanu", "dubu", "hodu", "uyu", "tudy"]);
     expect(isDelegateTarget("mandu")).toBe(false);
     expect(isDelegateTarget("merry")).toBe(true);
     expect(DELEGATE_TARGET_SUMMARY).toBe(
-      "merry(웨딩), kanu(일정·인맥), dubu(반려견), hodu(재테크), uyu(운동·건강)",
+      "merry(웨딩), kanu(일정·인맥), dubu(반려견), hodu(재테크), uyu(운동·건강), tudy(자격증 공부)",
     );
   });
 

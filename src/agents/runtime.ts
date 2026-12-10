@@ -8,6 +8,7 @@ import {
 } from "@/lib/llm";
 import {
   AGENT_NAMES,
+  isDelegateTarget,
   type AgentId,
   type DelegateTarget,
   type DelegationStatus,
@@ -32,7 +33,7 @@ import { MAX_TOOL_ROUNDS } from "./common";
 import type { UserContext } from "./context";
 import { buildSubAgentPrompt, buildSystemPrompt } from "./prompt";
 import {
-  SUBAGENT_VAULT_FOLDERS,
+  AGENT_VAULT_FOLDERS,
   createTask,
   parseWebSearchInput,
   saveMemory,
@@ -66,7 +67,7 @@ interface ToolEnv {
   delegation: DelegationContext | null;
   /** 프롬프트에 싣는 사용자 맥락(핵심 프로필, 최근 공용 기억) */
   context: UserContext;
-  /** vault 읽기 범위. 없으면 전체 폴더를 읽을 수 있다(직접 응답하는 에이전트). */
+  /** vault 읽기 범위. 없으면 전체 폴더를 읽을 수 있다(만두·데브·픽시). */
   vaultFolders?: readonly VaultFolder[];
 }
 
@@ -89,7 +90,7 @@ async function runSubAgent(
     agent,
     delegation: null,
     context,
-    vaultFolders: SUBAGENT_VAULT_FOLDERS[agent],
+    vaultFolders: AGENT_VAULT_FOLDERS[agent],
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -260,6 +261,8 @@ export async function runAgent(
     // 위임은 만두만 할 수 있다.
     delegation: agent === "mandu" ? delegation : null,
     context,
+    // 전문 에이전트는 직접 불려도 자기 폴더만 읽는다.
+    vaultFolders: isDelegateTarget(agent) ? AGENT_VAULT_FOLDERS[agent] : undefined,
   };
 
   // 에이전트별로 지정된 provider(Claude / OpenAI / Gemini)가 도구 호출 루프를 돌린다.
