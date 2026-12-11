@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { AGENT_LABELS, AGENT_TAGS, type AgentId } from "@/lib/chat";
 import type { AgentPresence } from "./OfficeMap";
 
@@ -16,9 +16,11 @@ export interface OfficeDashboardBarProps {
   pendingTaskCount: number;
   /** busy / error 에이전트만 골라서 배지로 보여 준다. idle은 무시한다 */
   presence: Partial<Record<AgentId, AgentPresence>>;
-  /** 할 일 배지 탭. 부모가 우측 패널을 ✅ 보드 탭으로 전환한다 */
+  /** 크레딧 표시(UsageMeter). 할 일 배지 앞에 놓인다 */
+  usage?: ReactNode;
+  /** 할 일 배지 탭. 부모가 모바일에서 오늘 체크 탭으로 전환한다 */
   onClickTasks: () => void;
-  /** 상태 배지 탭. tag는 "#카누"처럼 뒤 공백 없이 전달한다 */
+  /** 상태 배지 탭. 부모가 그 에이전트의 방을 연다. tag는 "#카누"처럼 뒤 공백 없이 전달한다 */
   onSelectAgent?: (tag: string, agent: AgentId) => void;
   className?: string;
 }
@@ -144,7 +146,7 @@ function AgentPill({ alert, display, onSelectAgent }: AgentPillProps) {
   return (
     <button
       type="button"
-      aria-label={`${name} ${isError ? "오류" : "작업 중"}, 멘션하기`}
+      aria-label={`${name} ${isError ? "오류" : "작업 중"}, 대화방 열기`}
       // 입력창 포커스가 빠져 키보드가 내려가지 않게 한다.
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => onSelectAgent(AGENT_TAGS[id], id)}
@@ -158,6 +160,7 @@ function AgentPill({ alert, display, onSelectAgent }: AgentPillProps) {
 export default function OfficeDashboardBar({
   pendingTaskCount,
   presence,
+  usage,
   onClickTasks,
   onSelectAgent,
   className,
@@ -225,10 +228,12 @@ export default function OfficeDashboardBar({
         )}
       </div>
 
+      {usage}
+
       <button
         type="button"
         onClick={onClickTasks}
-        aria-label={`미완료 할 일 ${taskCount}건, 보드 열기`}
+        aria-label={`미완료 할 일 ${taskCount}건, 오늘 체크 열기`}
         className={`inline-flex h-11 shrink-0 touch-manipulation items-center rounded-full px-0.5 [-webkit-tap-highlight-color:transparent] active:scale-95 motion-reduce:active:scale-100 ${PILL_FOCUS}`}
       >
         <span

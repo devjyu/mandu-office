@@ -22,6 +22,11 @@ export interface MessageRow {
    * 첨부가 없으면 생략한다. (마이그레이션 전 DB에서도 첨부 없는 대화는 그대로 저장되도록)
    */
   attachments_meta?: AttachmentMeta[] | null;
+  /**
+   * 위임받아 생긴 대화가 가리키는 원본 메시지(다른 방의 답변 행) id.
+   * 직접 나눈 대화와 기존 행은 null(또는 생략).
+   */
+  parent_id?: string | null;
   created_at?: string;
 }
 
@@ -95,7 +100,14 @@ export interface RequestInitLike {
 
 /** Supabase REST(PostgREST) 호출. 서버에서만 사용한다(service role 키). */
 export async function supabaseRequest(
-  table: "messages" | "memories" | "tasks" | "llm_usage" | "people" | "workout_logs",
+  table:
+    | "messages"
+    | "memories"
+    | "tasks"
+    | "llm_usage"
+    | "people"
+    | "workout_logs"
+    | "rpc/llm_usage_daily",
   init: RequestInitLike = {},
 ): Promise<Response> {
   const { cleanBaseUrl, key } = config();
@@ -135,17 +147,22 @@ export function supabaseMessages(init: RequestInitLike = {}): Promise<Response> 
 export async function listMessages(room?: RoomId): Promise<MessageRow[]> {
   const roomFilter = room ? `&room=eq.${room}` : "";
   const response = await supabaseMessages({
-    query: `select=id,role,agent,content,room,delegations,attachments_meta,created_at${roomFilter}&order=created_at.asc,id.asc`,
+    query: `select=id,role,agent,content,room,delegations,attachments_meta,parent_id,created_at${roomFilter}&order=created_at.asc,id.asc`,
   });
   return (await response.json()) as MessageRow[];
 }
 
-export async function insertMessage(row: MessageRow): Promise<void> {
-  await supabaseMessages({
+/** 메시지 한 행을 저장하고 생성된 id를 돌려준다. id를 확인하지 못하면 null. */
+export async function insertMessage(row: MessageRow): Promise<string | null> {
+  const response = await supabaseMessages({
     method: "POST",
+    query: "select=id",
     body: row,
-    prefer: "return=minimal",
+    prefer: "return=representation",
   });
+  const rows = (await response.json().catch(() => null)) as { id?: unknown }[] | null;
+  const id = Array.isArray(rows) ? rows[0]?.id : undefined;
+  return typeof id === "string" ? id : null;
 }
 
 /** 특정 방의 대화만 삭제한다. 다른 방의 대화는 건드리지 않는다. */
@@ -270,6 +287,62 @@ export interface LlmUsageRow {
 export async function insertLlmUsage(rows: LlmUsageRow[]): Promise<void> {
   if (rows.length === 0) return;
   await supabaseRequest("llm_usage", { method: "POST", body: rows, prefer: "return=minimal" });
+}
+
+/** llm_usage_daily 함수가 돌려주는 한 행: 한국 날짜·에이전트·모델별 합계 */
+export interface LlmUsageDailyRow {
+  /** 한국 날짜 'YYYY-MM-DD' */
+  day: string;
+  agent: string;
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  calls: number;
+}
+
+/** since(UTC ISO) 이후의 사용량을 한국 날짜·에이전트·모델별로 묶어 조회한다. */
+export async function getLlmUsageDaily(since: string): Promise<LlmUsageDailyRow[]> {
+  const response = await supabaseRequest("rpc/llm_usage_daily", {
+    method: "POST",
+    body: { since },
+  });
+  const rows = (await response.json()) as Record<string, unknown>[];
+  if (!Array.isArray(rows)) return [];
+  // bigint 합계는 문자열로 올 수 있어 숫자로 바꾼다.
+  const num = (value: unknown) => {
+    const n = typeof value === "string" ? Number(value) : value;
+    return typeof n === "number" && Number.isFinite(n) ? n : 0;
+  };
+  return rows.map((row) => ({
+    day: String(row.day ?? ""),
+    agent: String(row.agent ?? ""),
+    provider: String(row.provider ?? ""),
+    model: String(row.model ?? ""),
+    input_tokens: num(row.input_tokens),
+    output_tokens: num(row.output_tokens),
+    calls: num(row.calls),
+  }));
+}
+
+/** 안 읽은 수 계산에 쓰는 답변 행(방과 시각만) */
+export interface ReplyStamp {
+  room: RoomId;
+  created_at: string;
+}
+
+/** 안 읽은 수 계산용으로 조회하는 최대 행 수 */
+export const REPLY_STAMP_LIMIT = 1_000;
+
+/**
+ * since 이후의 모든 방 답변(assistant 행)의 방과 시각을 최신순으로 조회한다.
+ * since는 호출하는 쪽에서 ISO 시각으로 검증한다.
+ */
+export async function listReplyStamps(since: string): Promise<ReplyStamp[]> {
+  const response = await supabaseMessages({
+    query: `select=room,created_at&role=eq.assistant&created_at=gt.${encodeURIComponent(since)}&order=created_at.desc&limit=${REPLY_STAMP_LIMIT}`,
+  });
+  return (await response.json()) as ReplyStamp[];
 }
 
 /** 새 할 일 입력을 검증·정규화한다. 실패하면 사용자에게 보여 줄 오류 메시지를 돌려준다. */

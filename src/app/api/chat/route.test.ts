@@ -304,3 +304,106 @@ describe("POST /api/chat - 모델 사용량 기록", () => {
     expect(mocks.insertLlmUsage.mock.calls[0][0]).toHaveLength(1);
   });
 });
+
+describe("POST /api/chat - 위임 대화를 그 에이전트의 방에 저장", () => {
+  /** 만두가 호두에게(필요하면 다른 에이전트에게도) 묻고 종합하는 흐름 */
+  function delegateFromMandu(targets: Array<{ agent: string; reply: string | Error }>) {
+    mocks.runAgentLoop.mockImplementation(
+      async (agent: string, params: { executeTool: (call: unknown) => Promise<{ content: string }> }) => {
+        if (agent === "mandu") {
+          for (const [index, target] of targets.entries()) {
+            await params.executeTool({
+              id: String(index),
+              name: "ask_agent",
+              input: { agent: target.agent, brief: `${target.agent}에게 묻기` },
+            });
+          }
+          return "만두 종합";
+        }
+        const target = targets.find((item) => item.agent === agent);
+        if (target?.reply instanceof Error) throw target.reply;
+        return target?.reply ?? "";
+      },
+    );
+  }
+
+  it("만두방의 답변 행 id를 parent_id로 삼아 호두방에 질문·답 두 행을 저장한다", async () => {
+    mocks.insertMessage.mockImplementation(async (row: { role: string; room: string }) =>
+      row.role === "assistant" && row.room === "general" ? "mandu-reply-id" : null,
+    );
+    delegateFromMandu([{ agent: "hodu", reply: "이번 달 생활비 60%" }]);
+
+    const response = await chat();
+    expect(response.status).toBe(200);
+
+    const rows = savedRows();
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toMatchObject({ role: "user", agent: null, room: "general" });
+    expect(rows[1]).toMatchObject({ role: "assistant", agent: "mandu", room: "general" });
+    expect(rows[1].delegations).toHaveLength(1);
+    expect(rows[2]).toEqual({
+      role: "user",
+      agent: "mandu",
+      content: "hodu에게 묻기",
+      room: "hodu",
+      parent_id: "mandu-reply-id",
+    });
+    expect(rows[3]).toEqual({
+      role: "assistant",
+      agent: "hodu",
+      content: "이번 달 생활비 60%",
+      room: "hodu",
+      parent_id: "mandu-reply-id",
+    });
+  });
+
+  it("실패한 위임은 그 에이전트의 방에 남기지 않는다", async () => {
+    delegateFromMandu([
+      { agent: "hodu", reply: "호두 답" },
+      { agent: "merry", reply: new Error("메리 실패") },
+    ]);
+    expect((await chat()).status).toBe(200);
+    const rooms = savedRows().map((row) => row.room);
+    expect(rooms).toEqual(["general", "general", "hodu", "hodu"]);
+  });
+
+  it("전문 에이전트가 만두에게 물은 대화는 만두방에 남기지 않는다", async () => {
+    mocks.runAgentLoop.mockImplementation(
+      async (agent: string, params: { executeTool: (call: unknown) => Promise<{ content: string }> }) => {
+        if (agent === "hodu") {
+          await params.executeTool({ id: "1", name: "ask_agent", input: { agent: "mandu", brief: "이번 주 일정?" } });
+          return "호두 답";
+        }
+        return "일정 없음";
+      },
+    );
+    const response = await post({
+      room: "hodu",
+      messages: [{ role: "user", content: "이번 주 지출 계획 세워 줘" }],
+    });
+    expect(response.status).toBe(200);
+    expect(savedRows().map((row) => row.room)).toEqual(["hodu", "hodu"]);
+  });
+
+  it("대화 저장이 실패하면 위임 대화도 저장하지 않고, 답변은 그대로 돌려준다", async () => {
+    mocks.insertMessage.mockRejectedValueOnce(new Error("db down"));
+    delegateFromMandu([{ agent: "hodu", reply: "호두 답" }]);
+    const response = await chat();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ reply: "만두 종합" });
+    expect(mocks.insertMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("POST /api/chat - 에이전트별 방", () => {
+  it("전문 에이전트 방에서는 태그 없이 그 에이전트가 답한다", async () => {
+    const response = await post({ room: "tudy", messages: [{ role: "user", content: "오늘 공부 분량?" }] });
+    expect(await response.json()).toMatchObject({ agent: "tudy", room: "tudy" });
+    expect(mocks.runAgentLoop.mock.calls[0][0]).toBe("tudy");
+  });
+
+  it("모르는 방은 거절한다", async () => {
+    const response = await post({ room: "pixie", messages: [{ role: "user", content: "안녕" }] });
+    expect(response.status).toBe(400);
+  });
+});
