@@ -120,23 +120,63 @@ export interface DelegationTrace {
   ms: number;
 }
 
-/** 채팅방. general은 기존 통합 회의실이 이름만 바뀐 총괄방이다. */
-export const ROOMS = ["general", "dev"] as const;
-export type RoomId = (typeof ROOMS)[number];
+/**
+ * 채팅방. 에이전트마다 자기 방이 있다.
+ * - general: 만두방(기존 총괄방). 기존 대화가 그대로 이어진다.
+ * - dev: 개발방. 데브와 픽시가 함께 쓴다.
+ * - 나머지: 전문 에이전트(위임 대상) 각자의 방. id가 에이전트 id와 같다.
+ */
+export type RoomId = "general" | "dev" | DelegateTarget;
+
+export const ROOMS: readonly RoomId[] = ["general", "dev", ...DELEGATE_TARGETS];
 
 /** room을 지정하지 않은 요청과 기존 대화가 속하는 방 */
 export const DEFAULT_ROOM: RoomId = "general";
-
-export const ROOM_LABELS: Record<RoomId, string> = {
-  general: "총괄방",
-  dev: "개발방",
-};
 
 /** 태그가 없을 때 방에서 답하는 기본 에이전트 */
 export const ROOM_DEFAULT_AGENT: Record<RoomId, AgentId> = {
   general: "mandu",
   dev: "dev",
+  ...(Object.fromEntries(DELEGATE_TARGETS.map((id) => [id, id])) as Record<
+    DelegateTarget,
+    AgentId
+  >),
 };
+
+/** 방 이름(이모지 없음). 예: "만두", "개발팀", "호두" */
+export const ROOM_NAMES: Record<RoomId, string> = {
+  general: AGENT_NAMES.mandu,
+  dev: "개발팀",
+  ...(Object.fromEntries(DELEGATE_TARGETS.map((id) => [id, AGENT_NAMES[id]])) as Record<
+    DelegateTarget,
+    string
+  >),
+};
+
+/** 방 이모지. 방의 기본 에이전트 이모지를 쓴다. */
+export const ROOM_EMOJIS: Record<RoomId, string> = Object.fromEntries(
+  ROOMS.map((room) => {
+    const label = AGENT_LABELS[ROOM_DEFAULT_AGENT[room]];
+    return [room, label.slice(0, label.indexOf(" "))];
+  }),
+) as Record<RoomId, string>;
+
+/** 화면에 표시하는 방 이름. 예: "🥟 만두방" */
+export const ROOM_LABELS: Record<RoomId, string> = Object.fromEntries(
+  ROOMS.map((room) => [room, `${ROOM_EMOJIS[room]} ${ROOM_NAMES[room]}방`]),
+) as Record<RoomId, string>;
+
+/** 에이전트가 대화하는 자기 방. 픽시는 개발방을 데브와 함께 쓴다. */
+export function roomForAgent(agent: AgentId): RoomId {
+  if (agent === "mandu") return "general";
+  if (agent === "dev" || agent === "pixie") return "dev";
+  return agent;
+}
+
+/** 이 방을 자기 방으로 쓰는 에이전트(registry 순서). 개발방은 데브·픽시 둘이다. */
+export function agentsInRoom(room: RoomId): AgentId[] {
+  return AGENT_IDS.filter((id) => roomForAgent(id) === room);
+}
 
 /** 메시지 앞 태그로 응답할 에이전트를 정한다. 태그가 없으면 방의 기본 에이전트가 답한다. */
 export function resolveAgentForMessage(message: string, room: RoomId): AgentId {

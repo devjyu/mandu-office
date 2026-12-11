@@ -5,8 +5,10 @@ import { resolveChatAttachments, type AttachmentMeta } from "@/lib/chat-attachme
 import { insertLlmUsage, insertMessage, type LlmUsageRow } from "@/lib/supabase";
 import {
   DEFAULT_ROOM,
+  ROOMS,
   isRoomId,
   resolveAgentForMessage,
+  roomForAgent,
   type AgentId,
   type ChatMessage,
   type DelegationTrace,
@@ -59,6 +61,7 @@ interface UserEntry {
 /**
  * 사용자 메시지와 AI 응답을 messages 테이블에 각각 INSERT한다.
  * 첨부가 있으면 사용자 행에 attachments_meta로, 위임 내역이 있으면 AI 응답 행에 delegations로 함께 저장한다.
+ * 위임 내역은 질문받은 에이전트의 방에도 대화로 남긴다(saveDelegatedExchanges).
  * 저장 실패가 이미 만들어진 응답(예: 생성된 PR URL)을 가리지 않도록 로그만 남긴다.
  */
 async function saveExchange(
@@ -68,6 +71,7 @@ async function saveExchange(
   room: RoomId,
   delegations?: DelegationTrace[],
 ): Promise<void> {
+  let replyId: string | null;
   try {
     // 순서가 뒤바뀌지 않도록 사용자 메시지를 먼저 저장한다.
     await insertMessage({
@@ -79,7 +83,7 @@ async function saveExchange(
       // 첨부가 없으면 컬럼을 보내지 않는다. (attachments_meta 마이그레이션 전 DB와 호환)
       ...(user.attachmentsMeta.length > 0 ? { attachments_meta: user.attachmentsMeta } : {}),
     });
-    await insertMessage({
+    replyId = await insertMessage({
       role: "assistant",
       agent,
       content: reply,
@@ -88,6 +92,46 @@ async function saveExchange(
     });
   } catch (error) {
     console.error("[api/chat] 대화 저장 실패", error);
+    return;
+  }
+  if (delegations) await saveDelegatedExchanges(delegations, agent, room, replyId);
+}
+
+/**
+ * 성공한 위임마다 질문받은 에이전트의 방에 (물어본 에이전트의 질문, 그 에이전트의 답) 두 행을 저장한다.
+ * 그래서 만두방에는 위임 카드만 남고, 전체 대화는 호두방 같은 그 에이전트의 방에 쌓여 거기서 이어서 물을 수 있다.
+ * - 질문 행은 role 'user', agent = 물어본 에이전트(사용자가 보낸 행은 agent가 null이라 구분된다).
+ * - 두 행 모두 parent_id로 원래 방의 답변 행을 가리킨다.
+ * - 만두가 질문받은 경우(전문 에이전트 → 만두)와 같은 방 안의 위임은 저장하지 않는다. 만두방이 섞이지 않게 하기 위해서다.
+ */
+async function saveDelegatedExchanges(
+  traces: DelegationTrace[],
+  asker: AgentId,
+  room: RoomId,
+  parentId: string | null,
+): Promise<void> {
+  for (const trace of traces) {
+    if (trace.status !== "ok" || trace.agent === "mandu") continue;
+    const targetRoom = roomForAgent(trace.agent);
+    if (targetRoom === room) continue;
+    try {
+      await insertMessage({
+        role: "user",
+        agent: asker,
+        content: trace.brief,
+        room: targetRoom,
+        parent_id: parentId,
+      });
+      await insertMessage({
+        role: "assistant",
+        agent: trace.agent,
+        content: trace.reply,
+        room: targetRoom,
+        parent_id: parentId,
+      });
+    } catch (error) {
+      console.error(`[api/chat] ${targetRoom} 방에 위임 대화 저장 실패`, error);
+    }
   }
 }
 
@@ -127,7 +171,7 @@ export async function POST(request: Request) {
   const room = parseRoom(body);
   if (!room) {
     return Response.json(
-      { error: "room은 general 또는 dev여야 합니다." },
+      { error: `room은 ${ROOMS.join(", ")} 중 하나여야 합니다.` },
       { status: 400 },
     );
   }

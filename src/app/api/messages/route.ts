@@ -1,5 +1,5 @@
 import { isAuthenticated } from "@/lib/auth";
-import { DEFAULT_ROOM, isRoomId, type RoomId } from "@/lib/chat";
+import { DEFAULT_ROOM, ROOMS, isRoomId, type RoomId } from "@/lib/chat";
 import {
   isTimestamp,
   listMessagesBefore,
@@ -12,7 +12,7 @@ const UNAUTHORIZED = () =>
 
 const INVALID_ROOM = () =>
   Response.json(
-    { error: "room은 general 또는 dev여야 합니다." },
+    { error: `room은 ${ROOMS.join(", ")} 중 하나여야 합니다.` },
     { status: 400 },
   );
 
@@ -26,7 +26,7 @@ function parseRoom(url: URL): RoomId | null {
 /**
  * GET /api/messages                → 한국 시간 오늘의 대화
  * GET /api/messages?before=T       → T(ISO 시각) 이전의 대화를 50개씩
- * GET /api/messages?room=general|dev → 방 지정(생략하면 general). 위 두 형태와 함께 쓴다.
+ * GET /api/messages?room=<방 id>     → 방 지정(생략하면 general). 위 두 형태와 함께 쓴다.
  */
 export async function GET(request: Request) {
   if (!(await isAuthenticated())) return UNAUTHORIZED();
@@ -57,7 +57,7 @@ export async function GET(request: Request) {
   }
 }
 
-/** DELETE /api/messages?room=general|dev → 해당 방의 대화만 삭제한다(생략하면 general). */
+/** DELETE /api/messages?room=<방 id> → 해당 방의 대화만 삭제한다(생략하면 general). */
 export async function DELETE(request: Request) {
   if (!(await isAuthenticated())) return UNAUTHORIZED();
 

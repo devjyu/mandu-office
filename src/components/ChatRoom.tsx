@@ -18,17 +18,24 @@ import DelegationTraces from "@/components/DelegationTrace";
 import Linkified from "@/components/Linkified";
 import OfficeDashboardBar from "@/components/OfficeDashboardBar";
 import OfficeMap, { type AgentPresence } from "@/components/OfficeMap";
-import OfficePanel, { type PanelTab } from "@/components/OfficePanel";
-import OfficeShell from "@/components/OfficeShell";
+import OfficeShell, { type MobileTab } from "@/components/OfficeShell";
+import RoomTabs from "@/components/RoomTabs";
+import UsageMeter from "@/components/UsageMeter";
 import {
   AGENT_LABELS,
+  AGENT_NAMES,
+  AGENT_TAGS,
   DEFAULT_ROOM,
   DEV_TAG,
+  ROOMS,
   ROOM_DEFAULT_AGENT,
   ROOM_LABELS,
+  ROOM_NAMES,
   TAGS,
+  agentsInRoom,
   kstDay,
   resolveAgentForMessage,
+  roomForAgent,
   type AgentId,
   type ChatMessage,
   type DelegationTrace,
@@ -46,11 +53,26 @@ import {
   type PendingAttachment,
 } from "@/lib/client-attachments";
 import { parseDelegations } from "@/lib/delegation";
+import {
+  LAST_READ_STORAGE_KEY,
+  countUnread,
+  markRead,
+  oldestRead,
+  parseLastRead,
+  parseReplyStamps,
+  type LastRead,
+  type ReplyStamp,
+} from "@/lib/unread";
+import type { UsageSummary } from "@/lib/usage-summary";
 
 interface Entry extends ChatMessage {
   /** 사용자 메시지에 첨부한 파일(이름·종류). 화면 표시에만 쓰고 대화 기록으로는 보내지 않는다. */
   attachments?: AttachmentBadge[];
   id: number;
+  /**
+   * 답변 행: 답한 에이전트. 사용자 행: 보통 없고, 다른 에이전트가 위임으로 물어본 질문이면 그 에이전트다.
+   * (예: 호두방의 '만두가 물어본 질문' 행은 role 'user', agent 'mandu')
+   */
   agent?: AgentId;
   /** DB의 created_at 원문. '이전 대화 보기'의 커서와 날짜 구분선에 쓴다. */
   createdAt?: string;
@@ -161,6 +183,51 @@ function goesToDev(content: string, room: RoomId): boolean {
   return !tagged && ROOM_DEFAULT_AGENT[room] === "dev";
 }
 
+/** 다른 에이전트가 위임으로 물어본 질문 행인지 */
+function isDelegatedQuestion(entry: Entry): boolean {
+  return entry.role === "user" && entry.agent !== undefined;
+}
+
+/**
+ * 모델에 보내는 대화 기록의 내용. 위임으로 들어온 질문은 누가 물었는지 앞에 밝혀,
+ * 이 방에서 이어서 물을 때 에이전트가 사용자 말과 헷갈리지 않게 한다.
+ */
+export function historyContent(entry: Pick<Entry, "role" | "agent" | "content">): string {
+  if (entry.role === "user" && entry.agent) {
+    return `[${AGENT_NAMES[entry.agent]}가 전달한 질문] ${entry.content}`;
+  }
+  return entry.content;
+}
+
+/** 한국 시간 오늘 0시(UTC ISO). 안 읽은 수의 기본 기준 시각이다. */
+function kstTodayStartIso(): string {
+  return new Date(`${kstDay()}T00:00:00+09:00`).toISOString();
+}
+
+/** 브라우저에 저장된 '방별 마지막으로 읽은 답변 시각' */
+function loadLastRead(): LastRead {
+  try {
+    return parseLastRead(window.localStorage.getItem(LAST_READ_STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+function saveLastRead(value: LastRead): void {
+  try {
+    window.localStorage.setItem(LAST_READ_STORAGE_KEY, JSON.stringify(value));
+  } catch {
+    // 사파리 개인 정보 보호 모드 등에서는 저장하지 못해도 화면은 동작한다.
+  }
+}
+
+/** 다른 방으로 보내려고 방을 바꾼 뒤, 그 방 대화를 불러오면 이어서 보낼 메시지 */
+interface QueuedSend {
+  room: RoomId;
+  content: string;
+  attachments: PendingAttachment[];
+}
+
 const DAY_LABEL = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
   year: "numeric",
@@ -182,9 +249,18 @@ export default function ChatRoom({
 }: {
   onUnauthorized: () => void;
 }) {
-  const [tab, setTab] = useState<PanelTab>("chat");
+  // 모바일에서 보이는 영역(오늘 체크 · 오피스 · 대화). 데스크톱은 셋 다 보인다.
+  const [mobileTab, setMobileTab] = useState<MobileTab>("chat");
   // 현재 방. 대화 조회·전송·문맥은 모두 이 방 기준이다.
   const [room, setRoom] = useState<RoomId>(DEFAULT_ROOM);
+  // 안 읽은 수: 방별 마지막으로 읽은 답변 시각(브라우저 저장)과 최근 답변 시각 목록(서버)
+  const [lastRead, setLastRead] = useState<LastRead>({});
+  const [replies, setReplies] = useState<ReplyStamp[]>([]);
+  // 헤더의 크레딧 표시
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [usageError, setUsageError] = useState(false);
+  // 다른 방 에이전트를 태그해 보낸 메시지. 그 방으로 옮겨 대화를 불러온 뒤 보낸다.
+  const [queued, setQueued] = useState<QueuedSend | null>(null);
   // 오늘(한국 시간) 대화. 모델에 보내는 대화 기록은 이 목록(현재 방)에서만 만든다.
   const [entries, setEntries] = useState<Entry[]>([]);
   // '이전 대화 보기'로 불러온 지난 대화. 화면에만 표시한다.
@@ -225,10 +301,85 @@ export default function ChatRoom({
   // 조회 요청의 순번. 방을 바꾸거나 다시 불러오면 올라가고, 이전 순번의 응답은 버린다.
   const loadSeq = useRef(0);
 
+  // 최신 room·replies를 비동기 콜백에서 읽기 위한 ref
+  const roomRef = useRef(room);
+  const repliesRef = useRef(replies);
+  useEffect(() => {
+    roomRef.current = room;
+    repliesRef.current = replies;
+  });
+
   const presence = useMemo(
     () => buildPresence({ pendingAgent, errorAgent, meeting }),
     [pendingAgent, errorAgent, meeting],
   );
+
+  const unread = useMemo(
+    () => countUnread(replies, lastRead, kstTodayStartIso()),
+    [replies, lastRead],
+  );
+  const totalUnread = Object.values(unread).reduce((sum, count) => sum + (count ?? 0), 0);
+
+  /** room을 지금까지 받은 답변까지 읽음으로 표시하고 저장한다. */
+  const markRoomRead = useCallback((target: RoomId, stamps: ReplyStamp[]) => {
+    setLastRead((current) => {
+      const next = markRead(current, target, stamps);
+      if (next !== current) saveLastRead(next);
+      return next;
+    });
+  }, []);
+
+  /** 모든 방의 최근 답변 시각을 다시 불러와 안 읽은 수를 갱신한다. 보고 있는 방은 읽음으로 본다. */
+  const refreshUnread = useCallback(async () => {
+    const since = oldestRead(loadLastRead(), ROOMS, kstTodayStartIso());
+    try {
+      const response = await fetch(`/api/unread?since=${encodeURIComponent(since)}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) return;
+      const data = await response.json().catch(() => null);
+      const stamps = parseReplyStamps(data?.replies);
+      setReplies(stamps);
+      markRoomRead(roomRef.current, stamps);
+    } catch {
+      // 안 읽은 수는 보조 정보라 실패해도 조용히 넘어간다.
+    }
+  }, [markRoomRead]);
+
+  /** 헤더의 크레딧 사용량을 다시 불러온다. */
+  const refreshUsage = useCallback(async () => {
+    try {
+      const response = await fetch("/api/usage", { cache: "no-store" });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.monthTotals) throw new Error();
+      setUsage(data as UsageSummary);
+      setUsageError(false);
+    } catch {
+      setUsageError(true);
+    }
+  }, []);
+
+  // 처음 열 때와 앱으로 돌아올 때 안 읽은 수와 크레딧을 갱신한다.
+  // 이펙트 본문에서 setState를 바로 부르지 않도록 마이크로태스크로 미룬다(react-hooks/set-state-in-effect).
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      setLastRead(loadLastRead());
+      refreshUnread();
+      refreshUsage();
+    });
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      refreshUnread();
+      refreshUsage();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshUnread, refreshUsage]);
 
   // 언마운트할 때 회의실 타이머를 정리한다.
   useEffect(() => {
@@ -323,8 +474,8 @@ export default function ChatRoom({
   // 숨겨진(display: none) 상태에서는 스크롤 위치가 초기화되므로, 채팅 화면으로 돌아올 때도 맨 아래로 맞춘다.
   // 이전 대화를 위쪽에 붙일 때(olderEntries 변경)는 맨 아래로 내리지 않는다.
   useEffect(() => {
-    if (tab === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [entries, pending, tab]);
+    if (mobileTab === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [entries, pending, mobileTab]);
 
   // 이전 대화가 위에 붙으면 보던 메시지가 그대로 보이도록 스크롤 위치를 보정한다. (iOS Safari는 스크롤 앵커링이 없다.)
   useLayoutEffect(() => {
@@ -354,10 +505,15 @@ export default function ChatRoom({
     }, MEETING_DURATION_MS);
   }
 
-  /** 방을 바꾼다. 이전 방의 화면 상태를 비우고, 새 방의 대화는 loadToday가 불러온다. */
-  function switchRoom(next: RoomId) {
+  /**
+   * 방을 바꾼다. 이전 방의 화면 상태를 비우고, 새 방의 대화는 loadToday가 불러온다.
+   * 새 방은 읽음으로 표시한다. 바꿨으면(또는 이미 그 방이면) true.
+   */
+  function switchRoom(next: RoomId): boolean {
+    if (next === room) return true;
     // 응답 대기 중에 방을 바꾸면 응답이 다른 방 화면에 붙으므로 막는다.
-    if (next === room || pending) return;
+    if (pending) return false;
+    markRoomRead(next, replies);
     // 진행 중이던 이전 방의 조회 결과는 버린다.
     loadSeq.current += 1;
     scrollAnchor.current = null;
@@ -374,19 +530,20 @@ export default function ChatRoom({
     // 이전 방의 오류·회의 표시는 이 방과 무관하다.
     setErrorAgent(null);
     clearMeeting();
+    return true;
   }
 
-  /**
-   * 패널 탭을 바꾼다. 보드로 갈 때는 숨겨질 채팅 입력창의 포커스를 풀고(키보드 상태가 남지 않게),
-   * 보드 목록을 최신으로 다시 불러온다.
-   */
-  function changeTab(next: PanelTab) {
-    if (next === "board") {
-      const active = document.activeElement;
-      if (active instanceof HTMLElement) active.blur();
-      setBoardKey((key) => key + 1);
-    }
-    setTab(next);
+  /** 모바일 영역을 바꾼다. 오늘 체크로 갈 때는 할 일 목록을 최신으로 다시 불러온다. */
+  function changeMobileTab(next: MobileTab) {
+    if (next === "checks") setBoardKey((key) => key + 1);
+    setMobileTab(next);
+  }
+
+  /** 방을 열고 모바일에서는 대화 화면으로 간다(맵 캐릭터, 위임 카드, 상태 배지). */
+  function openRoom(next: RoomId): boolean {
+    if (!switchRoom(next)) return false;
+    setMobileTab("chat");
+    return true;
   }
 
   async function loadOlder() {
@@ -441,10 +598,14 @@ export default function ChatRoom({
     if (focus) inputRef.current?.focus();
   }
 
-  /** 맵 캐릭터와 대시보드 배지를 탭했을 때. 채팅으로 돌아와 태그만 넣고, 키보드는 띄우지 않는다. */
-  function handleSelectAgent(tag: string) {
-    if (tab !== "chat") setTab("chat");
-    insertTag(tag, { focus: false });
+  /**
+   * 맵 캐릭터와 헤더 상태 배지를 탭했을 때. 그 에이전트의 방을 연다(키보드는 띄우지 않는다).
+   * 개발방처럼 여러 에이전트가 쓰는 방에서 기본 에이전트가 아니면(픽시) 태그도 넣는다.
+   */
+  function handleSelectAgent(tag: string, agent: AgentId) {
+    const target = roomForAgent(agent);
+    if (!openRoom(target)) return;
+    if (ROOM_DEFAULT_AGENT[target] !== agent) insertTag(tag, { focus: false });
   }
 
   /**
@@ -527,27 +688,61 @@ export default function ChatRoom({
     addFiles(Array.from(event.dataTransfer.files));
   }
 
-  async function send() {
+  /**
+   * 입력창의 메시지를 보낸다. 다른 방 에이전트의 태그로 시작하면(예: 만두방에서 "#호두 …")
+   * 그 에이전트의 방으로 옮긴 뒤, 그 방 대화를 불러오면 이어서 보낸다(queued).
+   */
+  function send() {
     const sending = attachments;
     // 텍스트 없이 첨부만 있으면 기본 문구로 보낸다.
     const content = resolveSendContent(input, sending.length);
-    if (!content || pending || !loaded || readingFiles) return;
+    if (!content || pending || !loaded || readingFiles || queued) return;
 
+    const targetRoom = roomForAgent(resolveTargetAgent(content, room));
+    setInput("");
+    setAttachments([]);
+    setAttachNotices([]);
+    if (targetRoom !== room) {
+      setQueued({ room: targetRoom, content, attachments: sending });
+      openRoom(targetRoom);
+      return;
+    }
+    sendMessage(content, sending);
+  }
+
+  // 옮겨 간 방의 대화를 다 불러오면 대기 중인 메시지를 보낸다.
+  // 이펙트 본문에서 setState를 바로 부르지 않도록 마이크로태스크로 미룬다.
+  const sendMessageRef = useRef<(content: string, sending: PendingAttachment[]) => void>(
+    () => {},
+  );
+  useEffect(() => {
+    if (!queued || !loaded || queued.room !== room) return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      setQueued(null);
+      sendMessageRef.current(queued.content, queued.attachments);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [queued, loaded, room]);
+
+  async function sendMessage(content: string, sending: PendingAttachment[]) {
     // 서버 라우팅과 같은 규칙으로 추정한 응답 에이전트. 맵에서 busy로 보여 준다.
     const target = resolveTargetAgent(content, room);
+    const sentRoom = room;
 
     const userEntry: Entry = { id: nextId.current++, role: "user", content };
     if (sending.length > 0) {
       userEntry.attachments = sending.map(({ name, kind }) => ({ name, kind }));
     }
     // 문맥은 현재 방에서 불러온 오늘 대화만 보낸다. 첨부는 이번 메시지 것만 따로 보낸다.
-    const history = [...entries.filter((e) => !e.failed), userEntry].map(
-      ({ role, content }) => ({ role, content }),
-    );
+    const history = [...entries.filter((e) => !e.failed), userEntry].map((entry) => ({
+      role: entry.role,
+      content: historyContent(entry),
+    }));
     setEntries((current) => [...current, userEntry]);
-    setInput("");
-    setAttachments([]);
-    setAttachNotices([]);
     setPending(true);
     setPendingAgent(target);
     setErrorAgent(null);
@@ -579,7 +774,7 @@ export default function ChatRoom({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          room,
+          room: sentRoom,
           messages: history,
           ...(sending.length > 0 && { attachments: toRawAttachments(sending) }),
         }),
@@ -624,10 +819,17 @@ export default function ChatRoom({
     } finally {
       setPending(false);
       setPendingAgent(null);
-      // 응답이 끝났으니 위임된 add_task 등이 반영된 보드를 조용히 다시 불러온다.
-      if (!unauthorized) setBoardKey((key) => key + 1);
+      // 응답이 끝났으니 위임된 add_task 등이 반영된 보드, 다른 방에 쌓인 위임 대화(안 읽은 수), 크레딧을 갱신한다.
+      if (!unauthorized) {
+        setBoardKey((key) => key + 1);
+        refreshUnread();
+        refreshUsage();
+      }
     }
   }
+  useEffect(() => {
+    sendMessageRef.current = sendMessage;
+  });
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // 터치 기기에서는 Enter가 줄바꿈이고, 전송은 버튼으로 한다.
@@ -640,6 +842,19 @@ export default function ChatRoom({
   }
 
   function renderEntry(entry: Entry, key: string): ReactNode {
+    // 다른 에이전트가 위임으로 물어본 질문은 왼쪽에 점선 말풍선으로 구분한다.
+    if (isDelegatedQuestion(entry) && entry.agent) {
+      return (
+        <li key={key} className="flex flex-col items-start">
+          <span className="mb-1 text-xs text-muted">
+            {AGENT_LABELS[entry.agent]}가 물어봤어요
+          </span>
+          <div className="max-w-[85%] rounded-2xl border border-dashed border-border bg-floor px-3.5 py-2.5 text-[15px] leading-6 whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">
+            <Linkified text={entry.content} />
+          </div>
+        </li>
+      );
+    }
     const mine = entry.role === "user";
     return (
       <li
@@ -660,7 +875,11 @@ export default function ChatRoom({
           <Linkified text={entry.content} />
         </div>
         {!mine && entry.delegations && (
-          <DelegationTraces traces={entry.delegations} />
+          <DelegationTraces
+            traces={entry.delegations}
+            currentRoom={room}
+            onOpenRoom={pending ? undefined : openRoom}
+          />
         )}
         {mine && entry.failed && (
           <button
@@ -698,31 +917,51 @@ export default function ChatRoom({
   }
 
   const defaultAgentLabel = AGENT_LABELS[ROOM_DEFAULT_AGENT[room]];
+  // 이 방을 쓰는 에이전트가 둘 이상일 때(개발방: 데브·픽시)만 태그 버튼을 보여 준다.
+  const roomTags = agentsInRoom(room).map((id) => AGENT_TAGS[id]);
+  const sendLocked = pending || !loaded || readingFiles || queued !== null;
 
-  // 채팅과 보드는 OfficePanel이 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
+  // 세 영역은 OfficeShell이 언마운트하지 않고 숨긴다. 입력 중인 글과 진행 중인 요청이 탭 전환으로 사라지지 않는다.
   return (
     <OfficeShell
+      mobileTab={mobileTab}
+      onMobileTabChange={changeMobileTab}
+      mobileBadges={{ checks: pendingCount ?? 0, chat: totalUnread }}
       dashboard={
         <>
           <h1 className="sr-only">만두 오피스</h1>
           <OfficeDashboardBar
             pendingTaskCount={pendingCount ?? 0}
             presence={presence}
-            onClickTasks={() => changeTab("board")}
+            usage={<UsageMeter summary={usage} error={usageError} />}
+            onClickTasks={() => changeMobileTab("checks")}
             onSelectAgent={handleSelectAgent}
           />
         </>
       }
+      checks={
+        <>
+          <h2 className="hidden shrink-0 border-b border-wall px-4 py-3 text-[15px] font-semibold lg:block">
+            <span aria-hidden="true">✅</span> 오늘 체크
+          </h2>
+          <BoardView
+            onUnauthorized={onUnauthorized}
+            onPendingChange={setPendingCount}
+            refreshKey={boardKey}
+          />
+        </>
+      }
       map={<OfficeMap presence={presence} onSelectAgent={handleSelectAgent} />}
-      panel={
-        <OfficePanel
-          tab={tab}
-          onChangeTab={changeTab}
-          room={room}
-          onChangeRoom={switchRoom}
-          roomDisabled={pending}
-          chat={
+      chat={
             <>
+              <RoomTabs
+                room={room}
+                onChangeRoom={(next) => {
+                  switchRoom(next);
+                }}
+                unread={unread}
+                disabled={pending || queued !== null}
+              />
               <main
                 ref={mainRef}
                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4"
@@ -759,14 +998,21 @@ export default function ChatRoom({
                       <>
                         개발방이에요. 태그 없이 보내면 {defaultAgentLabel}가 답해요.
                         <br />
-                        다른 에이전트는 아래 태그로 불러 주세요.
+                        픽시는 아래 태그로 불러 주세요.
                       </>
-                    ) : (
+                    ) : room === "general" ? (
                       <>
                         무엇을 도와드릴까요?
                         <br />
-                        태그 없이 보내면 {defaultAgentLabel}이 답하고, 개발 작업은{" "}
-                        {ROOM_LABELS.dev}이나 {DEV_TAG} 태그를 이용해 주세요.
+                        만두가 필요한 에이전트에게 물어보고 정리해 드려요.
+                        <br />
+                        물어본 대화는 그 에이전트의 방에 쌓여요. 개발 작업은 {ROOM_LABELS.dev}에서 해 주세요.
+                      </>
+                    ) : (
+                      <>
+                        {ROOM_NAMES[room]}의 방이에요. {defaultAgentLabel}에게 바로 물어보세요.
+                        <br />
+                        만두가 {ROOM_NAMES[room]}에게 물어본 대화도 여기에 쌓여요.
                       </>
                     )}
                   </p>
@@ -777,6 +1023,11 @@ export default function ChatRoom({
                 </ul>
                 {pending && (
                   <p className="mt-3 text-sm text-muted">답변을 작성 중…</p>
+                )}
+                {queued && (
+                  <p className="mt-3 text-sm text-muted">
+                    {ROOM_LABELS[queued.room]}으로 옮겨서 보내는 중…
+                  </p>
                 )}
                 <div ref={bottomRef} />
               </main>
@@ -797,19 +1048,20 @@ export default function ChatRoom({
                     여기에 놓으면 첨부돼요
                   </div>
                 )}
-                {/* 태그가 많아도 줄바꿈 없이 가로로 스크롤한다. */}
-                <div className="-mx-3 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  {TAGS.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => insertTag(tag)}
-                      className="shrink-0 rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium whitespace-nowrap active:opacity-60"
-                    >
-                      {tag}
-                    </button>
-                  ))}
-                </div>
+                {roomTags.length > 1 && (
+                  <div className="-mx-3 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    {roomTags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => insertTag(tag)}
+                        className="shrink-0 rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium whitespace-nowrap active:opacity-60"
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <AttachmentTray
                   items={attachments}
                   reading={readingFiles}
@@ -861,12 +1113,7 @@ export default function ChatRoom({
                   />
                   <button
                     type="submit"
-                    disabled={
-                      (!input.trim() && attachments.length === 0) ||
-                      pending ||
-                      !loaded ||
-                      readingFiles
-                    }
+                    disabled={(!input.trim() && attachments.length === 0) || sendLocked}
                     className="h-11 shrink-0 rounded-2xl bg-accent px-4 font-semibold text-white disabled:opacity-40"
                   >
                     전송
@@ -874,15 +1121,6 @@ export default function ChatRoom({
                 </form>
               </footer>
             </>
-          }
-          board={
-            <BoardView
-              onUnauthorized={onUnauthorized}
-              onPendingChange={setPendingCount}
-              refreshKey={boardKey}
-            />
-          }
-        />
       }
     />
   );
