@@ -30,7 +30,8 @@ export default function RoomTabs({ room, onChangeRoom, unread, disabled }: RoomT
       <div
         role="group"
         aria-label="대화방 선택"
-        className="flex gap-1.5 overflow-x-auto overscroll-x-contain px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        // 모바일은 한 줄 가로 스크롤, 데스크톱은 줄바꿈해서 모든 방과 안 읽은 배지가 보이게 한다.
+        className="flex gap-1.5 overflow-x-auto overscroll-x-contain px-3 py-2 [scrollbar-width:none] lg:flex-wrap lg:overflow-visible [&::-webkit-scrollbar]:hidden"
       >
         {ROOMS.map((id) => {
           const on = id === room;

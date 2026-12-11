@@ -197,12 +197,13 @@ export default function OfficeDashboardBar({
 
       <div className="flex min-w-0 flex-1 items-center justify-end gap-0.5">
         {alerts.length === 0 ? (
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-muted">
+          // 좁은 화면에서는 크레딧 표시에 자리를 내주고 점만 보여 준다(글자가 잘려 보이지 않게).
+          <span className="flex min-w-0 items-center gap-1.5 text-[12px] whitespace-nowrap text-muted">
             <span
               aria-hidden="true"
               className="size-2 shrink-0 rounded-full bg-status-idle"
             />
-            모두 대기 중
+            <span className="sr-only sm:not-sr-only">모두 대기 중</span>
           </span>
         ) : (
           <>
@@ -239,7 +240,7 @@ export default function OfficeDashboardBar({
         <span
           className={`flex h-8 min-w-14 items-center justify-center gap-1 rounded-full px-3 text-[13px] font-semibold tabular-nums ${
             taskCount > 0
-              ? "bg-accent text-[#3b2f2a]"
+              ? "bg-accent text-white"
               : "border border-wall bg-floor text-muted"
           }`}
         >
