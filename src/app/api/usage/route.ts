@@ -36,8 +36,10 @@ export async function GET() {
     );
   } catch (error) {
     console.error("[api/usage GET]", error);
+    // 잠금을 푼 사용자에게만 보이므로, 원인을 바로 알 수 있게 Supabase 오류 문구를 함께 돌려준다(키는 들어 있지 않다).
+    const detail = error instanceof Error ? error.message.slice(0, 300) : undefined;
     return Response.json(
-      { error: "사용량을 불러오지 못했습니다. 서버 로그를 확인해 주세요." },
+      { error: "사용량을 불러오지 못했습니다.", ...(detail ? { detail } : {}) },
       { status: 502 },
     );
   }

@@ -18,6 +18,12 @@ export function budgetRatio(used: number, budget: number): number {
   return budget > 0 ? Math.max(0, used / budget) : 0;
 }
 
+/**
+ * 펼침 패널 위치. 좁은 화면에서는 버튼 옆에 붙이면 화면 왼쪽 밖으로 나가므로 헤더 아래에 화면 너비로 띄운다.
+ */
+const POPOVER_CLASS =
+  "fixed inset-x-3 top-[calc(var(--dash-h)+env(safe-area-inset-top)+0.25rem)] z-50 rounded-2xl border border-border bg-surface p-3 text-sm shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-80";
+
 function agentLabel(agent: string): string {
   return Object.prototype.hasOwnProperty.call(AGENT_LABELS, agent)
     ? AGENT_LABELS[agent as AgentId]
@@ -40,7 +46,8 @@ export default function UsageMeter({
   error,
 }: {
   summary: UsageSummary | null;
-  error: boolean;
+  /** 마지막 조회가 실패했을 때의 이유(서버가 준 문구). 성공하면 null */
+  error: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -63,11 +70,40 @@ export default function UsageMeter({
     };
   }, [open]);
 
+  // 아직 못 불러왔으면 어느 화면에서든 자리를 보여 주고, 실패했으면 눌러서 이유를 볼 수 있게 한다.
   if (!summary) {
     return (
-      <span className="hidden shrink-0 text-[12px] text-muted sm:inline">
-        {error ? "사용량 확인 실패" : "사용량 확인 중…"}
-      </span>
+      <div ref={rootRef} className="relative shrink-0">
+        <button
+          type="button"
+          aria-expanded={error ? open : undefined}
+          aria-controls={error ? panelId : undefined}
+          aria-label={error ? "API 사용량 확인 실패, 이유 보기" : "API 사용량 확인 중"}
+          disabled={!error}
+          onClick={() => setOpen((value) => !value)}
+          className="flex h-11 touch-manipulation items-center rounded-full px-0.5 [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <span
+            className={`flex h-8 items-center gap-1.5 rounded-full border bg-floor px-2.5 text-[12px] font-medium ${
+              error ? "border-status-error text-status-error" : "border-wall text-muted"
+            }`}
+          >
+            <span aria-hidden="true">💳</span>
+            {error ? "확인 실패" : "…"}
+          </span>
+        </button>
+        {open && error && (
+          <div
+            id={panelId}
+            role="region"
+            aria-label="API 사용량 확인 실패 이유"
+            className={POPOVER_CLASS}
+          >
+            <p className="font-semibold">사용량을 불러오지 못했어요</p>
+            <p className="mt-1 text-xs whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">{error}</p>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -104,7 +140,7 @@ export default function UsageMeter({
           id={panelId}
           role="region"
           aria-label="에이전트별 API 사용 내역"
-          className="absolute right-0 top-full z-50 mt-1 w-[min(320px,calc(100vw-1.5rem))] rounded-2xl border border-border bg-surface p-3 text-sm shadow-lg"
+          className={POPOVER_CLASS}
         >
           <p className="font-semibold">이번 달 API 사용액(추정)</p>
           <p className="mt-1 text-muted tabular-nums">

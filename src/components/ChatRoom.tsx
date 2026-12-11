@@ -258,7 +258,8 @@ export default function ChatRoom({
   const [replies, setReplies] = useState<ReplyStamp[]>([]);
   // 헤더의 크레딧 표시
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [usageError, setUsageError] = useState(false);
+  // 크레딧 조회가 실패한 이유. 성공하면 null
+  const [usageError, setUsageError] = useState<string | null>(null);
   // 다른 방 에이전트를 태그해 보낸 메시지. 그 방으로 옮겨 대화를 불러온 뒤 보낸다.
   const [queued, setQueued] = useState<QueuedSend | null>(null);
   // 오늘(한국 시간) 대화. 모델에 보내는 대화 기록은 이 목록(현재 방)에서만 만든다.
@@ -351,11 +352,17 @@ export default function ChatRoom({
     try {
       const response = await fetch("/api/usage", { cache: "no-store" });
       const data = await response.json().catch(() => null);
-      if (!response.ok || !data?.monthTotals) throw new Error();
+      if (!response.ok || !data?.monthTotals) {
+        const reason = [data?.error, data?.detail].filter((part) => typeof part === "string");
+        setUsageError(
+          reason.length > 0 ? reason.join("\n") : `응답 형식이 올바르지 않아요. (HTTP ${response.status})`,
+        );
+        return;
+      }
       setUsage(data as UsageSummary);
-      setUsageError(false);
+      setUsageError(null);
     } catch {
-      setUsageError(true);
+      setUsageError("네트워크 연결을 확인해 주세요.");
     }
   }, []);
 
