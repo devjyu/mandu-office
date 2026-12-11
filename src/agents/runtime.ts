@@ -9,9 +9,10 @@ import {
 } from "@/lib/llm";
 import {
   AGENT_NAMES,
+  collabTargetsFor,
   isDelegateTarget,
   type AgentId,
-  type DelegateTarget,
+  type CollabTarget,
   type DelegationStatus,
   type DelegationTrace,
 } from "@/lib/chat";
@@ -38,6 +39,8 @@ import type { UserContext } from "./context";
 import { buildSubAgentPrompt, buildSystemPrompt } from "./prompt";
 import {
   AGENT_VAULT_FOLDERS,
+  MANDU_CONSULT_SAVE_FOLDERS,
+  consultFoldersFor,
   createTask,
   parseWebSearchInput,
   saveMemory,
@@ -76,6 +79,8 @@ interface ToolEnv {
   context: UserContext;
   /** vault 읽기 범위. 없으면 전체 폴더를 읽을 수 있다(만두·데브·픽시). */
   vaultFolders?: readonly VaultFolder[];
+  /** vault 저장 범위. 없으면 전체 폴더에 저장할 수 있다. 질문받은 만두는 06_Schedule만 저장한다. */
+  saveFolders?: readonly VaultFolder[];
   /** 토큰 사용량 기록. 하위 에이전트에도 그대로 넘긴다. */
   onUsage?: UsageSink;
 }
@@ -87,10 +92,11 @@ interface ToolEnv {
  * - timeoutMs 안에 끝내도록 어댑터 deadline과 Promise.race로 이중으로 제한한다.
  */
 async function runSubAgent(
-  agent: DelegateTarget,
+  agent: CollabTarget,
   brief: string,
   context: UserContext,
   timeoutMs: number,
+  requester: AgentId,
   onUsage?: UsageSink,
 ): Promise<string> {
   const tools = subAgentToolsFor(agent);
@@ -100,7 +106,8 @@ async function runSubAgent(
     agent,
     delegation: null,
     context,
-    vaultFolders: AGENT_VAULT_FOLDERS[agent],
+    vaultFolders: consultFoldersFor(agent),
+    saveFolders: agent === "mandu" ? MANDU_CONSULT_SAVE_FOLDERS : undefined,
     onUsage,
   };
 
@@ -115,7 +122,7 @@ async function runSubAgent(
   try {
     return await Promise.race([
       runAgentLoop(agent, {
-        system: buildSubAgentPrompt(agent, context),
+        system: buildSubAgentPrompt(agent, context, requester),
         history: [{ role: "user", content: brief }],
         tools,
         maxRounds: SUBAGENT_TOOL_ROUNDS,
@@ -138,9 +145,10 @@ async function delegate(
   input: Record<string, unknown>,
   ctx: DelegationContext,
   context: UserContext,
+  requester: AgentId,
   onUsage?: UsageSink,
 ): Promise<string> {
-  const parsed = parseAskAgentInput(input);
+  const parsed = parseAskAgentInput(input, collabTargetsFor(requester));
   if (!parsed.ok) throw new Error(parsed.error);
 
   const reserved = reserveDelegation(ctx);
@@ -158,7 +166,7 @@ async function delegate(
 
   let reply: string;
   try {
-    reply = (await runSubAgent(agent, brief, context, reserved.timeoutMs, onUsage)).trim();
+    reply = (await runSubAgent(agent, brief, context, reserved.timeoutMs, requester, onUsage)).trim();
   } catch (error) {
     console.error(`[api/chat] 위임 실패 (${agent})`, error);
     // 어댑터가 먼저 시간 초과로 끝난 경우도 timeout으로 본다.
@@ -230,9 +238,14 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
       case "complete_task":
         content = await runTaskQueryTool(call.name, input);
         break;
-      case "save_to_obsidian":
-        content = await saveToVault(parseSaveToVaultInput(input), env.agent);
+      case "save_to_obsidian": {
+        const parsed = parseSaveToVaultInput(input);
+        if (env.saveFolders && !(env.saveFolders as readonly unknown[]).includes(parsed.folder)) {
+          throw new Error(`${env.saveFolders.join(", ")} 폴더에만 저장할 수 있습니다.`);
+        }
+        content = await saveToVault(parsed, env.agent);
         break;
+      }
       case "list_obsidian":
       case "read_obsidian":
         content = await runVaultReadTool(call.name, input, env.vaultFolders);
@@ -257,7 +270,7 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
         if (!env.delegation) {
           throw new Error("이 에이전트는 다른 에이전트에게 위임할 수 없습니다.");
         }
-        content = await delegate(input, env.delegation, env.context, env.onUsage);
+        content = await delegate(input, env.delegation, env.context, env.agent, env.onUsage);
         break;
       default:
         throw new Error(`알 수 없는 도구입니다: ${call.name}`);
@@ -271,7 +284,7 @@ async function runTool(call: ToolCall, env: ToolEnv): Promise<ToolOutput> {
   }
 }
 
-/** 사용자 요청에 직접 응답하는 에이전트를 실행한다. 만두만 위임할 수 있다. */
+/** 사용자 요청에 직접 응답하는 에이전트를 실행한다. 만두와 전문 에이전트는 ask_agent로 다른 에이전트에게 물을 수 있다(한 단계까지). */
 export async function runAgent(
   history: LlmMessage[],
   agent: AgentId,
@@ -285,8 +298,8 @@ export async function runAgent(
     prUrls,
     allowedTools: new Set(tools.map((tool) => tool.name)),
     agent,
-    // 위임은 만두만 할 수 있다.
-    delegation: agent === "mandu" ? delegation : null,
+    // 만두와 전문 에이전트는 ask_agent로 다른 에이전트에게 물을 수 있다.
+    delegation: collabTargetsFor(agent).length > 0 ? delegation : null,
     context,
     // 전문 에이전트는 직접 불려도 자기 폴더만 읽는다.
     vaultFolders: isDelegateTarget(agent) ? AGENT_VAULT_FOLDERS[agent] : undefined,

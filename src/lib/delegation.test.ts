@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DelegationTrace } from "@/lib/chat";
+import { collabTargetsFor, type DelegationTrace } from "@/lib/chat";
 import {
   FINAL_ANSWER_RESERVE_MS,
   MAX_BRIEF_LENGTH,
@@ -46,9 +46,11 @@ describe("truncate", () => {
   });
 });
 
+const MANDU_TARGETS = collabTargetsFor("mandu");
+
 describe("parseAskAgentInput", () => {
   it("올바른 입력을 통과시키고 brief를 trim한다", () => {
-    expect(parseAskAgentInput({ agent: "kanu", brief: "  일정 확인  " })).toEqual({
+    expect(parseAskAgentInput({ agent: "kanu", brief: "  일정 확인  " }, MANDU_TARGETS)).toEqual({
       ok: true,
       agent: "kanu",
       brief: "일정 확인",
@@ -58,7 +60,7 @@ describe("parseAskAgentInput", () => {
   it.each(["dev", "mandu", "unknown", "", 123, null, undefined])(
     "위임할 수 없는 agent(%j)는 거부한다",
     (agent) => {
-      const result = parseAskAgentInput({ agent, brief: "내용" });
+      const result = parseAskAgentInput({ agent, brief: "내용" }, MANDU_TARGETS);
       expect(result.ok).toBe(false);
     },
   );
@@ -66,23 +68,32 @@ describe("parseAskAgentInput", () => {
   it.each(["", "   ", 123, null, undefined])(
     "비어 있거나 문자열이 아닌 brief(%j)는 거부한다",
     (brief) => {
-      const result = parseAskAgentInput({ agent: "merry", brief });
+      const result = parseAskAgentInput({ agent: "merry", brief }, MANDU_TARGETS);
       expect(result.ok).toBe(false);
     },
   );
 
   it("brief가 최대 길이면 통과하고 1자 넘으면 거부한다", () => {
     expect(
-      parseAskAgentInput({ agent: "hodu", brief: "a".repeat(MAX_BRIEF_LENGTH) }).ok,
+      parseAskAgentInput({ agent: "hodu", brief: "a".repeat(MAX_BRIEF_LENGTH) }, MANDU_TARGETS).ok,
     ).toBe(true);
     expect(
-      parseAskAgentInput({ agent: "hodu", brief: "a".repeat(MAX_BRIEF_LENGTH + 1) }).ok,
+      parseAskAgentInput({ agent: "hodu", brief: "a".repeat(MAX_BRIEF_LENGTH + 1) }, MANDU_TARGETS).ok,
     ).toBe(false);
+  });
+
+  it("전문 에이전트는 자기를 뺀 동료와 만두에게만 물을 수 있다", () => {
+    const merry = collabTargetsFor("merry");
+    expect(parseAskAgentInput({ agent: "hodu", brief: "예산" }, merry).ok).toBe(true);
+    expect(parseAskAgentInput({ agent: "mandu", brief: "일정" }, merry).ok).toBe(true);
+    expect(parseAskAgentInput({ agent: "merry", brief: "나" }, merry).ok).toBe(false);
+    expect(parseAskAgentInput({ agent: "dev", brief: "코드" }, merry).ok).toBe(false);
+    expect(collabTargetsFor("dev")).toEqual([]);
   });
 
   it("길이는 trim한 뒤 기준으로 검사한다", () => {
     const brief = ` ${"a".repeat(MAX_BRIEF_LENGTH)} `;
-    expect(parseAskAgentInput({ agent: "uyu", brief }).ok).toBe(true);
+    expect(parseAskAgentInput({ agent: "uyu", brief }, MANDU_TARGETS).ok).toBe(true);
   });
 });
 

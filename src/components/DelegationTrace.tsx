@@ -32,7 +32,7 @@ function StatusIcon({ status }: { status: DelegationStatus }) {
 }
 
 /**
- * 만두가 하위 에이전트에게 위임한 과정을 접고 펼쳐서 보여 준다.
+ * 응답한 에이전트가 다른 에이전트에게 물어본(ask_agent) 과정을 접고 펼쳐서 보여 준다.
  * 네이티브 <details>라서 별도 상태 없이 접근성이 기본으로 따라온다. 기본은 접힘.
  */
 export default function DelegationTraces({
