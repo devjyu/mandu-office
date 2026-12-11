@@ -1,9 +1,10 @@
 import type { ToolDef } from "@/lib/llm";
 import {
-  DELEGATE_TARGETS,
-  DELEGATE_TARGET_SUMMARY,
+  DELEGATE_ROLES,
+  collabTargetsFor,
   isDelegateTarget,
   type AgentId,
+  type CollabTarget,
   type DelegateTarget,
 } from "@/lib/chat";
 import { MAX_BRIEF_LENGTH, MAX_DELEGATIONS_PER_REQUEST } from "@/lib/delegation";
@@ -42,7 +43,42 @@ const AGENT_DATA_TOOLS: Partial<Record<DelegateTarget, { read: ToolDef[]; write:
   merry: { read: [buildFinanceReadTool(["결혼예산"])], write: [] },
 };
 
-export function subAgentToolsFor(agent: DelegateTarget): ToolDef[] {
+/** 동료에게 일정 질문을 받은 만두가 읽는 폴더 */
+export const MANDU_CONSULT_FOLDERS: readonly VaultFolder[] = ["06_Schedule", "00_Profile"];
+/** 동료에게 일정 등록을 부탁받은 만두가 저장할 수 있는 폴더 */
+export const MANDU_CONSULT_SAVE_FOLDERS: readonly VaultFolder[] = ["06_Schedule"];
+
+/** 질문받은 에이전트가 읽을 수 있는 vault 폴더 */
+export function consultFoldersFor(agent: CollabTarget): readonly VaultFolder[] {
+  return agent === "mandu" ? MANDU_CONSULT_FOLDERS : AGENT_VAULT_FOLDERS[agent];
+}
+
+/** save_to_obsidian을 06_Schedule에만 저장하도록 좁힌 정의(질문받은 만두용) */
+function buildScheduleSaveTool(): ToolDef {
+  const [base] = VAULT_TOOLS;
+  const properties = base.parameters.properties as Record<string, Record<string, unknown>>;
+  return {
+    ...base,
+    description:
+      "일정 문서(06_Schedule)에 저장한다. 동료가 brief에서 일정 등록을 분명히 부탁했을 때만 쓴다. 기존 캘린더 문서에 덧붙일 때는 mode를 append로 한다.",
+    parameters: {
+      ...base.parameters,
+      properties: {
+        ...properties,
+        folder: { ...properties.folder, enum: [...MANDU_CONSULT_SAVE_FOLDERS], description: "06_Schedule만 가능" },
+      },
+    },
+  };
+}
+
+/**
+ * 질문(위임)받은 에이전트의 도구. 자기 폴더 읽기와 표·시트 조회만 쓴다.
+ * 만두는 일정 담당이라 06_Schedule 읽기와 일정 저장을 쓴다.
+ */
+export function subAgentToolsFor(agent: CollabTarget): ToolDef[] {
+  if (agent === "mandu") {
+    return [...buildScopedVaultReadTools(MANDU_CONSULT_FOLDERS), buildScheduleSaveTool()];
+  }
   return [
     ...buildScopedVaultReadTools(AGENT_VAULT_FOLDERS[agent]),
     ...(AGENT_DATA_TOOLS[agent]?.read ?? []),
@@ -130,28 +166,37 @@ const WEB_SEARCH_TOOLS: ToolDef[] = [
   },
 ];
 
-/** 위임 도구. 만두에게만 준다. */
-const DELEGATION_TOOLS: ToolDef[] = [
-  {
+/** 협업 상대와 담당 영역 안내. 예: "merry(웨딩), hodu(재테크), mandu(일정 확인·등록)" */
+export function collabSummary(targets: readonly CollabTarget[]): string {
+  return targets
+    .map((id) => (id === "mandu" ? "mandu(일정 확인·등록)" : `${id}(${DELEGATE_ROLES[id]})`))
+    .join(", ");
+}
+
+/** 에이전트별 ask_agent 정의. 물어볼 상대가 없으면 null. */
+export function buildAskAgentTool(agent: AgentId): ToolDef | null {
+  const targets = collabTargetsFor(agent);
+  if (targets.length === 0) return null;
+  return {
     name: "ask_agent",
-    description: `전문 에이전트에게 분석·조사 업무를 맡기고 결과 보고서를 받는다. 대상: ${DELEGATE_TARGET_SUMMARY}. 받는 에이전트는 자기 vault 폴더를 읽는 것 말고는 도구가 없고, 이 대화를 볼 수 없으며 brief만 본다. 한 요청에서 최대 ${MAX_DELEGATIONS_PER_REQUEST}건까지 가능하고, 같은 단계에서 여러 건을 동시에 호출할 수 있다.`,
+    description: `다른 에이전트에게 질문·업무를 맡기고 결과 보고서를 받는다. 대상: ${collabSummary(targets)}. 받는 에이전트는 자기 자료를 조회하는 것 말고는 도구가 없고, 이 대화를 볼 수 없으며 brief만 본다. 받는 에이전트는 다시 다른 에이전트에게 묻지 못한다. 한 요청에서 최대 ${MAX_DELEGATIONS_PER_REQUEST}건까지 가능하고, 같은 단계에서 여러 건을 동시에 호출할 수 있다.`,
     parameters: {
       type: "object",
       properties: {
         agent: {
           type: "string",
-          enum: [...DELEGATE_TARGETS],
-          description: "업무를 맡길 에이전트",
+          enum: [...targets],
+          description: "질문할 에이전트",
         },
         brief: {
           type: "string",
-          description: `맡길 업무의 핵심 지시. 대화 전체가 아니라 필요한 사실과 원하는 결과물만 요약해 자기완결적으로 쓴다. 최대 ${MAX_BRIEF_LENGTH}자`,
+          description: `맡길 질문·업무의 핵심. 대화 전체가 아니라 필요한 사실과 원하는 결과물만 요약해 자기완결적으로 쓴다. 최대 ${MAX_BRIEF_LENGTH}자`,
         },
       },
       required: ["agent", "brief"],
     },
-  },
-];
+  };
+}
 
 const DEV_TOOLS: ToolDef[] = [
   {
@@ -230,9 +275,9 @@ const DEV_TOOLS: ToolDef[] = [
  * save_memory, list_memories, update_memory, delete_memory, add_task, list_tasks, complete_task,
  * save_to_obsidian, list_obsidian, read_obsidian, web_search는 모든 에이전트가 쓴다.
  * 전문 에이전트의 list_obsidian, read_obsidian은 AGENT_VAULT_FOLDERS로 범위가 제한된다.
- * GitHub 도구는 데브만, 위임 도구(ask_agent)는 만두만 사용한다.
+ * GitHub 도구는 데브만 쓴다. ask_agent는 만두와 직접 불린 전문 에이전트가 쓴다(collabTargetsFor).
  * 픽시(디자인 전담)는 GitHub 도구 없이 공용 도구만 사용한다. 코드 PR은 데브가 올린다.
- * 위임받은 하위 에이전트는 이 함수 대신 subAgentToolsFor(자기 폴더 읽기만)를 쓴다.
+ * 질문받은 에이전트는 이 함수 대신 subAgentToolsFor(자기 자료 조회만)를 쓴다.
  */
 export function toolsFor(agent: AgentId): ToolDef[] {
   const vaultRead = isDelegateTarget(agent)
@@ -247,11 +292,13 @@ export function toolsFor(agent: AgentId): ToolDef[] {
     ...vaultRead,
     ...WEB_SEARCH_TOOLS,
   ];
+  const ask = buildAskAgentTool(agent);
+  const askTool = ask ? [ask] : [];
   if (agent === "dev") return [...DEV_TOOLS, ...shared];
   if (agent === "mandu") {
     // 만두는 위임받은 에이전트 대신 저장·기록을 맡으므로 인맥·운동·가계부 도구를 모두 갖는다.
     return [
-      ...DELEGATION_TOOLS,
+      ...askTool,
       ...shared,
       ...PEOPLE_READ_TOOLS,
       ...PEOPLE_WRITE_TOOLS,
@@ -263,7 +310,7 @@ export function toolsFor(agent: AgentId): ToolDef[] {
   }
   if (isDelegateTarget(agent)) {
     const data = AGENT_DATA_TOOLS[agent];
-    return data ? [...shared, ...data.read, ...data.write] : shared;
+    return [...askTool, ...shared, ...(data ? [...data.read, ...data.write] : [])];
   }
   return shared;
 }

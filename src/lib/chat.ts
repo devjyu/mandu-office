@@ -69,11 +69,38 @@ export const DELEGATE_TARGET_SUMMARY: string = AGENT_REGISTRY.filter(
   .map((entry) => `${entry.id}(${entry.role})`)
   .join(", ");
 
+/** 위임 대상별 담당 영역(registry의 role) */
+export const DELEGATE_ROLES = Object.fromEntries(
+  AGENT_REGISTRY.filter(
+    (entry): entry is Extract<AgentEntry, { delegatable: true }> => entry.delegatable,
+  ).map((entry) => [entry.id, entry.role]),
+) as Record<DelegateTarget, string>;
+
 export function isDelegateTarget(value: unknown): value is DelegateTarget {
   return (
     typeof value === "string" &&
     (DELEGATE_TARGETS as readonly string[]).includes(value)
   );
+}
+
+/**
+ * 협업 질문(ask_agent)을 받을 수 있는 에이전트: 전문 에이전트 + 만두.
+ * 만두는 일정(06_Schedule) 담당으로만 질문을 받는다.
+ */
+export type CollabTarget = DelegateTarget | "mandu";
+
+export function isCollabTarget(value: unknown): value is CollabTarget {
+  return value === "mandu" || isDelegateTarget(value);
+}
+
+/**
+ * 에이전트가 ask_agent로 물어볼 수 있는 상대. 만두는 전문 에이전트 전체,
+ * 전문 에이전트는 자기를 뺀 전문 에이전트와 만두. 나머지(데브·픽시)는 없다.
+ */
+export function collabTargetsFor(agent: AgentId): readonly CollabTarget[] {
+  if (agent === "mandu") return DELEGATE_TARGETS;
+  if (!isDelegateTarget(agent)) return [];
+  return [...DELEGATE_TARGETS.filter((target) => target !== agent), "mandu"];
 }
 
 /** 위임 한 건의 결과 상태 */
@@ -83,7 +110,7 @@ export type DelegationStatus = (typeof DELEGATION_STATUSES)[number];
 /** 위임 과정의 한 건. messages.delegations(jsonb 배열)의 항목이다. */
 export interface DelegationTrace {
   /** 업무를 맡은 에이전트 */
-  agent: DelegateTarget;
+  agent: CollabTarget;
   /** 만두가 요약해서 전달한 지시 */
   brief: string;
   /** 받은 답변. 실패하면 오류 안내가 들어간다. */

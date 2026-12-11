@@ -1,16 +1,20 @@
 /**
- * 만두의 에이전트 위임(ask_agent)에 쓰는 상수·검증·트레이스 도우미.
+ * 에이전트 간 협업(ask_agent)에 쓰는 상수·검증·트레이스 도우미.
  * 서버와 클라이언트가 함께 import할 수 있도록 서버 전용 모듈에 의존하지 않는다.
  */
 import {
+  AGENT_NAMES,
   DELEGATION_STATUSES,
-  isDelegateTarget,
-  type DelegateTarget,
+  isCollabTarget,
+  type CollabTarget,
   type DelegationStatus,
   type DelegationTrace,
 } from "@/lib/chat";
 
-/** 위임 깊이. 만두(0) → 하위 에이전트(1)까지만 허용하고, 하위는 다시 위임할 수 없다. */
+/**
+ * 위임 깊이. 사용자가 부른 에이전트(0) → 질문받은 에이전트(1)까지만 허용하고,
+ * 질문받은 에이전트는 다시 묻지 못한다(만두 → 메리 → 호두 같은 중첩 금지).
+ */
 export const MAX_DELEGATION_DEPTH = 1;
 /** 한 요청에서 할 수 있는 위임 최대 건수 */
 export const MAX_DELEGATIONS_PER_REQUEST = 5;
@@ -40,15 +44,18 @@ export function truncate(text: string, max: number): string {
 }
 
 export type AskAgentParse =
-  | { ok: true; agent: DelegateTarget; brief: string }
+  | { ok: true; agent: CollabTarget; brief: string }
   | { ok: false; error: string };
 
-/** ask_agent 도구 입력을 검증한다. 실패하면 모델에게 돌려줄 오류 메시지를 담는다. */
-export function parseAskAgentInput(input: Record<string, unknown>): AskAgentParse {
-  if (!isDelegateTarget(input.agent)) {
+/** ask_agent 도구 입력을 검증한다. allowed는 묻는 에이전트가 물어볼 수 있는 상대다. */
+export function parseAskAgentInput(
+  input: Record<string, unknown>,
+  allowed: readonly CollabTarget[],
+): AskAgentParse {
+  if (!isCollabTarget(input.agent) || !allowed.includes(input.agent)) {
     return {
       ok: false,
-      error: "agent는 merry, kanu, dubu, hodu, uyu 중 하나여야 합니다.",
+      error: `agent는 ${allowed.map((id) => `${id}(${AGENT_NAMES[id]})`).join(", ")} 중 하나여야 합니다.`,
     };
   }
   const brief = typeof input.brief === "string" ? input.brief.trim() : "";
@@ -66,7 +73,7 @@ export function parseAskAgentInput(input: Record<string, unknown>): AskAgentPars
 
 /** 트레이스 한 건을 저장 가능한 형태로 만든다(길이 제한, 시간 정규화). */
 export function createTrace(input: {
-  agent: DelegateTarget;
+  agent: CollabTarget;
   brief: string;
   reply: string;
   status: DelegationStatus;
@@ -99,7 +106,7 @@ export function parseDelegations(value: unknown): DelegationTrace[] | undefined 
   for (const item of value.slice(0, MAX_PARSED_TRACES)) {
     if (!item || typeof item !== "object") continue;
     const { agent, brief, reply, status, ms } = item as Record<string, unknown>;
-    if (!isDelegateTarget(agent)) continue;
+    if (!isCollabTarget(agent)) continue;
     if (typeof brief !== "string" || typeof reply !== "string") continue;
     if (!isStatus(status)) continue;
     traces.push({

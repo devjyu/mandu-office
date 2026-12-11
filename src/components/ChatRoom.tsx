@@ -56,7 +56,7 @@ interface Entry extends ChatMessage {
   createdAt?: string;
   /** 실패한 요청과 오류 안내는 다음 요청의 대화 기록에서 제외한다. */
   failed?: boolean;
-  /** 만두가 하위 에이전트에게 위임한 과정. 화면 표시에만 쓰고 모델에는 보내지 않는다. */
+  /** 응답한 에이전트가 다른 에이전트에게 물어본 과정. 화면 표시에만 쓰고 모델에는 보내지 않는다. */
   delegations?: DelegationTrace[];
 }
 

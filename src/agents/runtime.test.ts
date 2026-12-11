@@ -6,11 +6,16 @@ const mocks = vi.hoisted(() => ({
   runAgentLoop: vi.fn(),
   listVaultFiles: vi.fn(),
   readVaultFile: vi.fn(),
+  saveToVault: vi.fn(),
 }));
 
 vi.mock("@/lib/llm", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/llm")>()),
   runAgentLoop: mocks.runAgentLoop,
+}));
+vi.mock("@/lib/vault", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/vault")>()),
+  saveToVault: mocks.saveToVault,
 }));
 vi.mock("@/lib/vault-read", () => ({
   listVaultFiles: mocks.listVaultFiles,
@@ -167,5 +172,95 @@ describe("토큰 사용량 전달", () => {
       (agent, usage) => seen.push(`${agent}:${usage.model}`),
     );
     expect(seen).toEqual(["mandu:mandu-model", "hodu:hodu-model"]);
+  });
+});
+
+/** requester를 직접 부르고, requester가 target에게 묻고, target이 calls를 실행한 결과를 모은다. */
+async function askFrom(
+  requester: "merry" | "hodu" | "dev" | "mandu",
+  target: string,
+  calls: Array<{ name: string; input: Record<string, unknown> }> = [],
+): Promise<{ top?: AgentRunParams; sub?: AgentRunParams; askOutput?: ToolOutput; outputs: ToolOutput[] }> {
+  const outputs: ToolOutput[] = [];
+  const seen: { top?: AgentRunParams; sub?: AgentRunParams; askOutput?: ToolOutput } = {};
+  mocks.runAgentLoop.mockImplementation(async (agent: string, params: AgentRunParams) => {
+    if (agent === requester && !seen.top) {
+      seen.top = params;
+      seen.askOutput = await params.executeTool({ id: "q", name: "ask_agent", input: { agent: target, brief: "질문" } });
+      return "최종 답";
+    }
+    seen.sub = params;
+    for (const [index, call] of calls.entries()) {
+      outputs.push(await params.executeTool({ id: String(index), ...call }));
+    }
+    return `${agent} 보고서`;
+  });
+  await runAgent(
+    [{ role: "user", content: "질문" }],
+    requester,
+    { profile: null, memories: [] },
+    [],
+    createDelegationContext(),
+  );
+  return { ...seen, outputs };
+}
+
+const toolNames = (params?: AgentRunParams) => (params?.tools ?? []).map((tool) => tool.name);
+
+describe("에이전트 간 협업", () => {
+  it("직접 불린 메리는 호두에게 묻고, 호두는 메리에게 보고한다(조회 도구만)", async () => {
+    const { top, sub, askOutput } = await askFrom("merry", "hodu");
+    expect(top?.system).toContain("[동료에게 묻기]");
+    expect(askOutput?.isError).toBeFalsy();
+    expect(askOutput?.content).toContain("[호두의 답변");
+    expect(sub?.system).toContain('동료 에이전트 "메리"가 맡긴 업무다');
+    expect(toolNames(sub)).toContain("read_finance");
+    expect(toolNames(sub)).not.toContain("add_transaction");
+    expect(toolNames(sub)).not.toContain("ask_agent");
+  });
+
+  it("질문받은 에이전트는 다시 묻지 못한다(중첩 위임 금지)", async () => {
+    const { outputs } = await askFrom("merry", "hodu", [
+      { name: "ask_agent", input: { agent: "uyu", brief: "다시 묻기" } },
+    ]);
+    expect(outputs[0].isError).toBe(true);
+  });
+
+  it("자기 자신이나 데브에게는 묻지 못한다", async () => {
+    expect((await askFrom("merry", "merry")).askOutput?.isError).toBe(true);
+    expect((await askFrom("merry", "dev")).askOutput?.isError).toBe(true);
+  });
+
+  it("데브에게는 ask_agent가 없다", async () => {
+    const { top, askOutput } = await askFrom("dev", "hodu");
+    expect(toolNames(top)).not.toContain("ask_agent");
+    expect(askOutput?.isError).toBe(true);
+  });
+
+  it("메리가 만두에게 일정 등록을 부탁하면, 만두는 06_Schedule에만 저장한다", async () => {
+    mocks.saveToVault.mockResolvedValue("저장 완료: 06_Schedule/캘린더.md");
+    const { sub, outputs } = await askFrom("merry", "mandu", [
+      { name: "save_to_obsidian", input: { folder: "06_Schedule", title: "캘린더", content: "- 2027-03-01 드레스 투어", mode: "append" } },
+      { name: "save_to_obsidian", input: { folder: "01_Wedding", title: "메모", content: "x" } },
+      { name: "read_obsidian", input: { path: "06_Schedule/캘린더.md" } },
+      { name: "read_obsidian", input: { path: "03_Finance/재무 개요.md" } },
+    ]);
+    expect(sub?.system).toContain("[일정 담당 모드]");
+    expect(toolNames(sub)).not.toContain("ask_agent");
+    expect(outputs[0].isError).toBeFalsy();
+    expect(outputs[1].isError).toBe(true);
+    expect(outputs[1].content).toContain("06_Schedule 폴더에만 저장할 수 있습니다");
+    expect(outputs[2].isError).toBeFalsy();
+    expect(outputs[3].isError).toBe(true);
+    expect(mocks.saveToVault).toHaveBeenCalledTimes(1);
+    expect(mocks.saveToVault.mock.calls[0][1]).toBe("mandu");
+  });
+
+  it("만두는 여전히 전문 에이전트에게만 묻는다", async () => {
+    const { top } = await askFrom("mandu", "hodu");
+    const ask = top?.tools.find((tool) => tool.name === "ask_agent");
+    const targets = (ask?.parameters.properties as { agent: { enum: string[] } }).agent.enum;
+    expect(targets).toContain("hodu");
+    expect(targets).not.toContain("mandu");
   });
 });
